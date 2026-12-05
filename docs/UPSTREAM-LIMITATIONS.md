@@ -111,8 +111,10 @@ its HTTP handler and injecting one style + one script into HTML responses.
 The shim:
 
 - keeps the rail track at 0 and makes the open rail a fixed overlay at
-  `var(--entry-rail-width, 236px)`, with a dimmed backdrop and the content still
-  full width;
+  `var(--entry-rail-width, 236px)`, starting below the workspace tab strip
+  (`var(--workspace-tabs-chrome-height, 44px)`) so it never covers the rail
+  toggle; the dimmed backdrop is a child of `.entry` (not `body`) so it does not
+  paint above the rail and block its buttons; the content stays full width;
 - closes on backdrop click, `Escape`, or a nav/recent-project selection;
 - adds a floating hamburger when the rail is closed at ≤1080px (the upstream
   toggle lives inside the now-zero-width rail and is `inert`, so it cannot be
