@@ -10,6 +10,9 @@ import sys
 
 PLATFORM_TITLES = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}
 
+# Harness repository slug (this repo, not the upstream project).
+HARNESS_REPO = "240xu/OpenDesign-Headless"
+
 COMMON_LAYOUT = """```
 .
 ├── launcher/          start script (this is the CLI entry point)
@@ -18,6 +21,7 @@ COMMON_LAYOUT = """```
 │   └── resources/open-design/         node runtime, skills, design systems, plugins
 ├── runtime/{pack}/                    data dir (created on first run)
 ├── docs/                              upstream limitations and platform notes
+├── LICENSE                            upstream Apache-2.0 license (NOTICE is included when the upstream tree ships one)
 └── README.md
 ```
 """
@@ -112,6 +116,12 @@ def main() -> None:
 [nexu-io/open-design](https://github.com/nexu-io/open-design): daemon + web,
 **no Electron**. Built from unmodified upstream source; the CMS-fingerprint
 fix is verified present in the packaged web payload (guard only, no local patch).
+
+Build harness: [`{HARNESS_REPO}`](https://github.com/{HARNESS_REPO}) (unofficial
+third-party; not affiliated with nexu-io). The bundle root carries the upstream
+Apache-2.0 `LICENSE`; if the upstream tree ships a `NOTICE`, it is placed at the
+bundle root as well. The 0.27.3 upstream snapshot has no NOTICE, so shipped
+bundles carry `LICENSE` only.
 
 ## Quick start
 

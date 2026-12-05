@@ -25,11 +25,11 @@ bundle's launcher. Later launches reuse the cache.
 |---|---|---|
 | Linux x64 | `OpenDesign-Headless-linux-x64.tar.gz` | tar.gz |
 | macOS arm64 (Apple Silicon) | `OpenDesign-Headless-macos-arm64.tar.gz` | tar.gz |
+| macOS x64 (Intel) | `OpenDesign-Headless-macos-x64.tar.gz` | tar.gz |
 | Windows x64 | `OpenDesign-Headless-windows-x64.zip` | zip |
 
-Intel macOS (`darwin-x64`) is not published yet. The bundled Node binary and
-native modules are platform-specific; a bundle cannot run on another OS or CPU
-architecture.
+The bundled Node binary and native modules are platform-specific; a bundle
+cannot run on another OS or CPU architecture.
 
 ## What you get
 
@@ -45,7 +45,7 @@ architecture.
 | Variable | Meaning |
 |---|---|
 | `OD_HEADLESS_VERSION` | Release version to download (default: this package's version). |
-| `OD_HEADLESS_REPO` | GitHub `owner/repo` holding the release (default: `240xu/opendesign-linux`). |
+| `OD_HEADLESS_REPO` | GitHub `owner/repo` holding the release (default: `240xu/OpenDesign-Headless`). |
 | `OD_HEADLESS_BASE_URL` | Override the release download base URL (useful for a mirror). |
 | `OD_HEADLESS_CACHE` | Override the cache root. |
 | `OD_HEADLESS_NAMESPACE` | Bundle namespace (default: `stable`). |

@@ -1,9 +1,9 @@
 # Platform notes
 
-Three bundles, one layout. This document records what differs between them and
+Four bundles, one layout. This document records what differs between them and
 what is deliberately out of scope.
 
-## Why three builds
+## Why four builds
 
 `tools-pack` copies the build machine's Node binary into
 `resources/open-design/bin/node` (`tools/pack/src/linux.ts`, and the equivalent
@@ -74,8 +74,9 @@ Not included: Electron, installers, auto-update payloads, menu/desktop entries,
 
 ## macOS
 
-- Runner: `macos-14` → arm64. The bundled Node binary and native modules are
-  arm64-only. Intel Macs need a separate `macos-13` build (see below).
+- Runners: `macos-15` → arm64 and `macos-15-intel` → x64. The bundled Node
+  binary and native modules are built per architecture and cannot be reused
+  across them.
 - **Unsigned.** No Developer ID, no notarization, no hardened runtime. Browser
   downloads get the quarantine bit; `xattr -dr com.apple.quarantine .` clears it.
   `curl` downloads do not set it.
@@ -89,19 +90,20 @@ Not included: Electron, installers, auto-update payloads, menu/desktop entries,
   (Claude Code, Codex, Cursor, OpenCode, Qwen) must be visible to the process
   that starts the launcher; run from Terminal when in doubt.
 
-### Adding an Intel Mac build
+### Intel Mac build
 
-Add one entry to the workflow matrix:
+The workflow matrix already carries the Intel leg:
 
 ```yaml
           - platform: macos
-            os: macos-13
+            os: macos-15-intel
             arch: x64
             archive: tar.gz
 ```
 
-Artifact name becomes `OpenDesign-Headless-macos-x64.tar.gz`; no other change is
-needed. Both mac legs can run in parallel.
+Artifact name is `OpenDesign-Headless-macos-x64.tar.gz`. Both mac legs run in
+parallel; they only differ in the runner architecture and the resulting
+bundled Node/native modules.
 
 ## Windows
 

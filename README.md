@@ -15,16 +15,18 @@ Tracked upstream issues: [#5531](https://github.com/nexu-io/open-design/issues/5
 [#4368](https://github.com/nexu-io/open-design/issues/4368),
 [#8363](https://github.com/nexu-io/open-design/issues/8363),
 [#8840](https://github.com/nexu-io/open-design/issues/8840). This repository
-fills those gaps with one install layout on all three platforms.
+fills those gaps with one install layout on Linux, macOS (arm64 and x64) and
+Windows.
 
 | Asset | Platform | Runtime |
 |---|---|---|
 | `OpenDesign-Headless-linux-x64.tar.gz` | Linux x64 | daemon + web, no Electron |
 | `OpenDesign-Headless-macos-arm64.tar.gz` | macOS arm64 (Apple Silicon) | daemon + web, no Electron |
+| `OpenDesign-Headless-macos-x64.tar.gz` | macOS x64 (Intel) | daemon + web, no Electron |
 | `OpenDesign-Headless-windows-x64.zip` | Windows x64 | daemon + web, no Electron |
-| `SHA256SUMS` | all platforms | checksum manifest for the three archives |
+| `SHA256SUMS` | all platforms | checksum manifest for the four archives |
 
-The release carries only the three archives above plus `SHA256SUMS`. Legacy
+The release carries only the four archives above plus `SHA256SUMS`. Legacy
 assets from the retired Linux-only workflow — `od-headless-stable.tar.gz`,
 `Open.Design-stable.AppImage` — are cleaned up from the release on update; do
 not rely on them.
@@ -75,9 +77,9 @@ xattr -dr com.apple.quarantine .   # only for browser downloads
 ./launcher/opendesign-headless-stable
 ```
 
-Unsigned (no Developer ID, no notarization). arm64 only; build a separate
-`macos-13` / x64 bundle for Intel Macs (see
-[`docs/PLATFORMS.md`](docs/PLATFORMS.md#adding-an-intel-mac-build)).
+Unsigned (no Developer ID, no notarization). Download the bundle matching the
+machine: `macos-arm64` for Apple Silicon, `macos-x64` for Intel. The bundled
+Node binary and native modules are architecture-specific.
 
 ### Windows
 
@@ -106,15 +108,16 @@ platform signing.
 
 ## Build matrix
 
-One workflow, three independent runners (`.github/workflows/build-headless.yml`):
+One workflow, four independent runners (`.github/workflows/build-headless.yml`):
 
 | Platform | Runner | tools-pack target | Archive |
 |---|---|---|---|
 | linux | `ubuntu-latest` | `linux build --to dir` | `.tar.gz` |
-| macos | `macos-14` (arm64) | `mac build --to app` | `.tar.gz` |
+| macos arm64 | `macos-15` | `mac build --to app` | `.tar.gz` |
+| macos x64 | `macos-15-intel` | `mac build --to app` | `.tar.gz` |
 | windows | `windows-latest` (x64) | `win build --to zip` | `.zip` |
 
-All three run with `OD_WEB_OUTPUT_MODE=server` so the packed web payload matches
+All four run with `OD_WEB_OUTPUT_MODE=server` so the packed web payload matches
 `headless.ts`'s hardcoded server output mode. Without it, macOS/Windows default
 to `standalone` and install a prebundled web sidecar the headless entry never
 uses.

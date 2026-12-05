@@ -167,22 +167,54 @@ def ensure_node_runtime(platform: str, resources: Path) -> Path:
     return node_path
 
 
-def stage_docs(workspace: Path, stage: Path, platform: str) -> None:
+def stage_docs(harness_root: Path, stage: Path, platform: str) -> None:
     docs = stage / "docs"
     docs.mkdir(parents=True, exist_ok=True)
     for name in ("UPSTREAM-LIMITATIONS.md", "PLATFORMS.md"):
-        source = workspace / "docs" / name
+        source = harness_root / "docs" / name
         if source.is_file():
             shutil.copy2(source, docs / name)
     if platform == "linux":
-        nginx_source = workspace / "examples" / "nginx" / "od-headless.conf"
+        nginx_source = harness_root / "examples" / "nginx" / "od-headless.conf"
         if nginx_source.is_file():
             (docs / "nginx").mkdir(parents=True, exist_ok=True)
             shutil.copy2(nginx_source, docs / "nginx" / "od-headless.conf")
-        systemd_source = workspace / "examples" / "systemd"
+        systemd_source = harness_root / "examples" / "systemd"
         if systemd_source.is_dir():
             shutil.copytree(systemd_source, docs / "systemd", dirs_exist_ok=True)
             os.chmod(docs / "systemd" / "start.sh", 0o755)
+
+
+def stage_license(upstream_root: Path, stage: Path) -> None:
+    """Carry the upstream Apache-2.0 license (and NOTICE if any) to the bundle root.
+
+    `upstream_root` is the upstream checkout (the process cwd in CI; the harness
+    itself lives under `.ci`). LICENSE and NOTICE are read from that tree, never
+    from the harness repository copy.
+
+    LICENSE is mandatory: Apache-2.0 redistribution must ship the license text
+    with the derivative work, and dropping it would strip provenance. A missing
+    LICENSE aborts the build instead of being skipped silently or falling back
+    to the harness copy. NOTICE is optional upstream — Apache-2.0 §4(d) requires
+    it to be carried only when the upstream tree ships one, so its absence is
+    informational, not a failure.
+    """
+    license_src = upstream_root / "LICENSE"
+    if not license_src.is_file():
+        raise SystemExit(
+            f"MISSING upstream LICENSE: {license_src}\n"
+            "        The bundle must carry the upstream Apache-2.0 license text; "
+            "refusing to archive without it (no fallback to the harness LICENSE)."
+        )
+    shutil.copy2(license_src, stage / "LICENSE")
+    print(f"OK    LICENSE <- {license_src}")
+
+    notice_src = upstream_root / "NOTICE"
+    if notice_src.is_file():
+        shutil.copy2(notice_src, stage / "NOTICE")
+        print(f"OK    NOTICE <- {notice_src}")
+    else:
+        print("NOTE  no upstream NOTICE file; nothing extra to stage")
 
 
 def make_tar_gz(stage: Path, archive_path: Path, bundle_name: str) -> None:
@@ -324,6 +356,7 @@ def main() -> None:
         cwd=workspace,
     )
     stage_docs(harness, stage, platform)
+    stage_license(workspace, stage)
 
     # macOS/Windows pack runs @electron/rebuild on better-sqlite3; this bundle
     # runs under plain Node, so restore the Node ABI in the staged copy and
@@ -339,6 +372,7 @@ def main() -> None:
     require(staged_ns / "assembled" / "app" / "node_modules" / "@open-design" / "web" / "out" / "index.html")
     require(staged_ns / "resources" / "open-design" / "bin" / ("node.exe" if platform == "windows" else "node"))
     require(staged_ns / "resources" / "open-design" / "skills", "dir")
+    require(stage / "LICENSE", "file", "upstream Apache-2.0 license must be staged at the bundle root")
     require_absent(
         staged_ns / "assembled" / "app" / "node_modules" / "electron",
         "headless bundles must not ship Electron",

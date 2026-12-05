@@ -1,11 +1,12 @@
 name: Build OpenDesign Headless (linux / macos / windows)
 
-# 每个上游版本产出三份 headless 包（daemon + web，无 Electron）：
+# 每个上游版本产出四份 headless 包（daemon + web，无 Electron）：
 #   OpenDesign-Headless-linux-x64.tar.gz
 #   OpenDesign-Headless-macos-arm64.tar.gz
+#   OpenDesign-Headless-macos-x64.tar.gz
 #   OpenDesign-Headless-windows-x64.zip
 #
-# 三份产物必须分开构建：随包的 node 二进制来自构建机的 process.execPath，
+# 四份产物必须分开构建：随包的 node 二进制来自构建机的 process.execPath，
 # better-sqlite3 / node-pty / @ffmpeg-installer 等原生模块也在构建机现场编译。
 # 没有任何一份产物可以跨平台运行。
 #
@@ -158,7 +159,7 @@ jobs:
     permissions:
       contents: read
     strategy:
-      # 三平台互相独立：一个失败不取消其余两个，方便一次看清所有平台的问题。
+      # 四平台互相独立：一个失败不取消其余三个，方便一次看清所有平台的问题。
       fail-fast: false
       matrix:
         include:
@@ -167,11 +168,16 @@ jobs:
             os: ubuntu-latest
             arch: x64
             archive: tar.gz
-          # macOS / arm64：macos-14 是 Apple Silicon runner。
-          # 需要 Intel 版时加一条 macos-13 / x64 即可，其它字段照抄。
+          # macOS / arm64：macos-15 是 Apple Silicon runner。
           - platform: macos
-            os: macos-14
+            os: macos-15
             arch: arm64
+            archive: tar.gz
+          # macOS / x64：macos-15-intel 是 Intel runner；tools-pack target 与
+          # 归档格式与 arm64 行完全一致（脚本只按 platform 分支，不按 arch）。
+          - platform: macos
+            os: macos-15-intel
+            arch: x64
             archive: tar.gz
           # Windows / x64：node.exe 从 runner 的 process.execPath 拷入，
           # 原生模块在 runner 上编译，所以必须跑在 windows-latest。
@@ -206,7 +212,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
-          # 三个平台各装一遍依赖，按 lockfile 命中 pnpm store
+          # 四个平台各装一遍依赖，按 lockfile 命中 pnpm store
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
@@ -260,7 +266,7 @@ jobs:
   release:
     name: Publish release
     needs: [resolve, build]
-    # 三个平台必须全部成功才发 release：缺任何一个都不是可用的三平台产物。
+    # 四个平台必须全部成功才发 release：缺任何一个都不是可用的四平台产物。
     if: |
       !cancelled() &&
       needs.resolve.outputs.should_build == 'true' &&
@@ -372,6 +378,7 @@ jobs:
           |---|---|---|
           | \`OpenDesign-Headless-linux-x64.tar.gz\` | Linux x64 | daemon + web, **no Electron** |
           | \`OpenDesign-Headless-macos-arm64.tar.gz\` | macOS arm64 | daemon + web, **no Electron** |
+          | \`OpenDesign-Headless-macos-x64.tar.gz\` | macOS x64 (Intel) | daemon + web, **no Electron** |
           | \`OpenDesign-Headless-windows-x64.zip\` | Windows x64 | daemon + web, **no Electron** |
 
           Built with pnpm 10.33.2 / Node 24 on GitHub-hosted runners,

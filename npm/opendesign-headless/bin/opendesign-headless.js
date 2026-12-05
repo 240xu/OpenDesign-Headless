@@ -9,10 +9,10 @@
 // release SHA256SUMS, extracts it into a cache directory, and then executes
 // the bundle's own launcher.
 //
-// Supported targets: linux-x64, darwin-arm64, win32-x64.
+// Supported targets: linux-x64, darwin-arm64, darwin-x64, win32-x64.
 // Overrides:
 //   OD_HEADLESS_VERSION   release version (default: this package's version)
-//   OD_HEADLESS_REPO      GitHub owner/repo (default: 240xu/opendesign-linux)
+//   OD_HEADLESS_REPO      GitHub owner/repo (default: 240xu/OpenDesign-Headless)
 //   OD_HEADLESS_BASE_URL  override the release download base URL (http(s))
 //   OD_HEADLESS_CACHE     override the cache root
 //   OD_HEADLESS_NAMESPACE bundle namespace (default: stable)
@@ -30,7 +30,7 @@ const { pipeline } = require('node:stream/promises');
 const pkg = require('../package.json');
 
 const VERSION = process.env.OD_HEADLESS_VERSION || pkg.version;
-const REPO = process.env.OD_HEADLESS_REPO || '240xu/opendesign-linux';
+const REPO = process.env.OD_HEADLESS_REPO || '240xu/OpenDesign-Headless';
 const NAMESPACE = process.env.OD_HEADLESS_NAMESPACE || 'stable';
 const BASE_URL =
   process.env.OD_HEADLESS_BASE_URL ||
@@ -47,6 +47,11 @@ const TARGETS = {
     kind: 'tar.gz',
     launcher: `opendesign-headless-${NAMESPACE}`,
   },
+  'darwin-x64': {
+    asset: 'OpenDesign-Headless-macos-x64.tar.gz',
+    kind: 'tar.gz',
+    launcher: `opendesign-headless-${NAMESPACE}`,
+  },
   'win32-x64': {
     asset: 'OpenDesign-Headless-windows-x64.zip',
     kind: 'zip',
@@ -58,12 +63,6 @@ function target() {
   const key = `${process.platform}-${process.arch}`;
   const found = TARGETS[key];
   if (found) return { key, ...found };
-  if (key === 'darwin-x64') {
-    throw new Error(
-      'OpenDesign Headless does not publish an Intel macOS bundle yet. ' +
-        'Only darwin-arm64 is available.',
-    );
-  }
   throw new Error(
     `OpenDesign Headless does not support ${key}. ` +
       `Supported: ${Object.keys(TARGETS).join(', ')}.`,
