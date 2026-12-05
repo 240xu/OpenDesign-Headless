@@ -37,7 +37,10 @@ while [ -L "$SELF" ]; do
     *)  SELF="$(dirname "$SELF")/$TARGET" ;;
   esac
 done
-ROOT="${{OD_ROOT:-$(cd "$(dirname "$SELF")/.." && pwd)}}"
+ROOT="${{OD_ROOT:-$(cd "$(dirname "$SELF")/.." && pwd -P)}}"
+# Normalize to a physical path: on macOS $TMPDIR lives under /var, a symlink
+# to /private/var, while the daemon compares against real paths.
+ROOT="$(cd "$ROOT" && pwd -P)"
 RES="$ROOT/out/{PACK}/namespaces/{NS}/resources/open-design"
 ENTRY="$ROOT/out/{PACK}/namespaces/{NS}/assembled/app/node_modules/@open-design/packaged/dist/headless.mjs"
 

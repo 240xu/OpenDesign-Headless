@@ -52,6 +52,12 @@ def run(argv: list[str], timeout: int = 20) -> str:
 
 
 def extract(archive: pathlib.Path, destination: pathlib.Path) -> pathlib.Path:
+    # Normalize before extracting: on macOS tempfile returns /var/..., a
+    # symlink to /private/var. The launcher resolves symlinks (pwd -P) and
+    # starts node with the physical path, so pgrep below must use the same
+    # physical prefix or it never matches the running bundle.
+    if os.name != "nt":
+        destination = destination.resolve()
     if archive.name.endswith(".zip"):
         with zipfile.ZipFile(archive) as zf:
             for info in zf.infolist():

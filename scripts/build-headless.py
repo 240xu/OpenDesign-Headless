@@ -364,7 +364,13 @@ def main() -> None:
     remove_tree(stage)
     staged_ns = stage / "out" / pack / "namespaces" / namespace
     staged_ns.mkdir(parents=True, exist_ok=True)
-    copy_tree(assembled_root, staged_ns / "assembled")
+    if platform == "windows":
+        # `assembled_root` is already the packaged app dir, not a namespace
+        # `assembled/` container; keep the same assembled/app layout as the
+        # Linux/macOS bundles so launcher paths stay identical.
+        copy_tree(assembled_root, staged_ns / "assembled" / "app")
+    else:
+        copy_tree(assembled_root, staged_ns / "assembled")
     copy_tree(resources, staged_ns / "resources" / "open-design")
     if platform == "windows":
         remove_tree(ns_root / "builder")
