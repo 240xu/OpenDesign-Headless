@@ -395,6 +395,9 @@ def main() -> None:
     copy_tree(resources, staged_ns / "resources" / "open-design")
     if platform == "windows":
         remove_tree(ns_root / "builder")
+        # The builder tree is gone now; verify against the node binary that
+        # actually ships in the staged bundle, not the deleted source copy.
+        node_path = staged_ns / "resources" / "open-design" / "bin" / "node.exe"
     (stage / "runtime" / pack).mkdir(parents=True, exist_ok=True)
 
     run(
