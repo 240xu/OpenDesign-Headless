@@ -34,9 +34,24 @@ def shell_command(argv: list[str]) -> str:
     return shlex.join(argv)
 
 
-def run(argv: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
-    print(f"+ {shell_command(argv)}", flush=True)
-    proc = subprocess.run(shell_command(argv), cwd=cwd, env=env, shell=True)
+def needs_shell(argv: list[str]) -> bool:
+    # On Windows, batch shims (pnpm.CMD, npm.CMD) can only be started through
+    # cmd.exe. Real executables must be started directly: routing them through
+    # `shell=True` makes list2cmdline escape inner quotes and cmd.exe then sees
+    # a literal `\"C:\...\npm.cmd\"`.
+    return os.name == "nt" and argv[0].lower().endswith((".cmd", ".bat"))
+
+
+def run(
+    argv: list[str],
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    shell: bool | None = None,
+) -> None:
+    use_shell = needs_shell(argv) if shell is None else shell
+    command = shell_command(argv) if use_shell else argv
+    print(f"+ {command if isinstance(command, str) else shell_command(argv)}", flush=True)
+    proc = subprocess.run(command, cwd=cwd, env=env, shell=use_shell)
     if proc.returncode != 0:
         raise SystemExit(f"command failed with exit code {proc.returncode}: {shell_command(argv)}")
 
@@ -132,12 +147,18 @@ def rebuild_native_for_node(platform: str, app_root: Path, env: dict[str, str]) 
         raise SystemExit("npm is not on PATH; setup-node must run before this script")
     print(f"REBUILD better-sqlite3 for the bundled Node ABI: {app_root}")
     if platform == "windows":
-        # CreateProcess cannot execute npm.cmd directly; go through cmd.exe.
-        run(
-            [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c",
-             f'"{npm}" rebuild better-sqlite3 --no-audit --no-fund'],
-            cwd=app_root, env=env,
-        )
+        # Do not route npm.CMD through cmd.exe with shell=True: the nested
+        # quoting turns into a literal \"C:\...\npm.cmd\". Run npm's JS CLI
+        # with the host node instead, which needs no batch shim at all.
+        npm_cli = Path(npm).with_name("node_modules") / "npm" / "bin" / "npm-cli.js"
+        node = shutil.which("node") or str(Path(npm).with_name("node.exe"))
+        if npm_cli.is_file():
+            run([node, str(npm_cli), "rebuild", "better-sqlite3", "--no-audit", "--no-fund"],
+                cwd=app_root, env=env)
+        else:
+            run([os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c",
+                 f'"{npm}" rebuild better-sqlite3 --no-audit --no-fund'],
+                cwd=app_root, env=env, shell=True)
     else:
         run([npm, "rebuild", "better-sqlite3", "--no-audit", "--no-fund"], cwd=app_root, env=env)
 
