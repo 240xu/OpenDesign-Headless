@@ -1,0 +1,33 @@
+{
+  "name": "opendesign-headless",
+  "version": "0.27.3",
+  "description": "OpenDesign Headless — daemon + web UI without Electron (Linux x64, macOS arm64, Windows x64)",
+  "bin": {
+    "opendesign-headless": "bin/opendesign-headless.js"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "opendesign",
+    "headless",
+    "cli",
+    "web",
+    "daemon",
+    "design"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/240xu/opendesign-linux.git"
+  },
+  "homepage": "https://github.com/240xu/opendesign-linux",
+  "bugs": {
+    "url": "https://github.com/240xu/opendesign-linux/issues"
+  }
+}
