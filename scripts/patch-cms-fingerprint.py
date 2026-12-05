@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-"""应用上游 PR #8538 的修复：CMS release fingerprint 改为探测工作区真实输入。
+"""Guard / backport for the CMS release fingerprint fix (PR #8538, issue #8536).
 
-未修时 packaged web payload 会用 existsSync(WEB_ROOT/src/components/touchpoint-component.ts)
-判定"有工作区源码"，然后去读 WORKSPACE_ROOT/apps/web/app/layout.tsx —— 打包布局下该文件
-不存在 → ENOENT → next.config 加载失败 → web sidecar exit 1 → headless 起不来。
+On 0.27.3 the fix already ships upstream, so this script no-ops. On older tags
+that lack it, it backports the change: the fingerprint probes the real
+workspace inputs instead of existsSync(WEB_ROOT/src/components/touchpoint-component.ts).
+
+Without the fix, the packaged web payload judges "workspace source present" from
+its own src and then reads WORKSPACE_ROOT/apps/web/app/layout.tsx — absent in the
+packaged layout → ENOENT → next.config fails to load → web sidecar exits 1.
+
+Status note: PR #8538 is still open; the fix reached 0.27.3 via other commits,
+and issue #8536 is closed. Do not describe this as an upstream-merged PR.
 """
 import pathlib
 import sys
@@ -12,9 +19,9 @@ f = pathlib.Path('apps/web/next.config.ts')
 if not f.exists():
     sys.exit('apps/web/next.config.ts not found')
 
-s = f.read_text()
+s = f.read_text(encoding="utf-8")
 if 'hasCmsHostReleaseInputs' in s:
-    print('already patched (upstream merged it)')
+    print('already carries the CMS fingerprint fix (no-op guard)')
     sys.exit(0)
 
 anchor = 'export function cmsHostReleaseFingerprint('
@@ -42,5 +49,5 @@ if s.count(old) != 1:
     sys.exit('probe line count = %d' % s.count(old))
 s = s.replace(old, new)
 
-f.write_text(s)
+f.write_text(s, encoding="utf-8", newline="\n")
 print('patched apps/web/next.config.ts')
