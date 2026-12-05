@@ -131,7 +131,7 @@ def node_major(node_path: Path) -> int:
     return int(output[1:].split(".")[0])
 
 
-def rebuild_native_for_node(platform: str, app_root: Path, env: dict[str, str]) -> None:
+def rebuild_native_for_node(platform: str, app_root: Path, env: dict[str, str], workspace: Path) -> None:
     """Restore Node-ABI better-sqlite3 after tools-pack's Electron rebuild.
 
     tools-pack runs @electron/rebuild for `better-sqlite3` on macOS and Windows
@@ -154,21 +154,40 @@ def rebuild_native_for_node(platform: str, app_root: Path, env: dict[str, str]) 
         node = shutil.which("node") or str(Path(npm).with_name("node.exe"))
         gyp_js = npm_cli.parent.parent / "node_modules" / "node-gyp" / "bin" / "node-gyp.js"
         if gyp_js.is_file():
-            # `npm rebuild` was a no-op here: the copied tree still carried the
-            # Electron 41 binding (ABI 145) that tools-pack had just built.
-            # Compile explicitly against the bundled Node's ABI instead of
-            # relying on npm's lifecycle-script heuristics.
+            # `npm rebuild` was a no-op here, and the packaged app has no
+            # binding.gyp: electron-builder strips the native source. Compile
+            # from the pnpm workspace copy (which still has binding.gyp)
+            # against the bundled Node's ABI, then copy just the .node file.
+            source = None
+            for pattern in (
+                "node_modules/.pnpm/better-sqlite3@*/node_modules/better-sqlite3",
+                "node_modules/better-sqlite3",
+            ):
+                found = sorted(workspace.glob(pattern))
+                if found and (found[0] / "binding.gyp").is_file():
+                    source = found[0]
+                    break
+            if source is None:
+                raise SystemExit("cannot find better-sqlite3 source with binding.gyp in the workspace")
             version = subprocess.check_output([node, "--version"], text=True).strip().lstrip("v")
+            print(f"REBUILD better-sqlite3 from source: {source}")
             print(f"REBUILD node-gyp target Node {version} (ABI for the bundled runtime)")
             clean_env = {k: v for k, v in env.items() if not k.lower().startswith("npm_config_")}
+            remove_tree(source / "build")
             run(
                 [node, str(gyp_js), "rebuild", "--release",
                  f"--target={version}",
                  "--dist-url=https://nodejs.org/download/release",
                  "--arch=x64"],
-                cwd=app_root / "node_modules" / "better-sqlite3",
+                cwd=source,
                 env=clean_env,
             )
+            built = source / "build" / "Release" / "better_sqlite3.node"
+            require(built)
+            target = app_root / "node_modules" / "better-sqlite3" / "build" / "Release"
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(built, target / "better_sqlite3.node")
+            print(f"COPIED {built} -> {target / 'better_sqlite3.node'}")
         elif npm_cli.is_file():
             run([node, str(npm_cli), "rebuild", "better-sqlite3", "--no-audit", "--no-fund"],
                 cwd=app_root, env=env)
@@ -432,7 +451,7 @@ def main() -> None:
     # macOS/Windows pack runs @electron/rebuild on better-sqlite3; this bundle
     # runs under plain Node, so restore the Node ABI in the staged copy and
     # prove both native modules load with the bundled runtime.
-    rebuild_native_for_node(platform, staged_ns / "assembled" / "app", env)
+    rebuild_native_for_node(platform, staged_ns / "assembled" / "app", env, workspace)
     verify_native_modules(node_path, staged_ns / "assembled" / "app", env)
 
     # ---- verification ------------------------------------------------------
