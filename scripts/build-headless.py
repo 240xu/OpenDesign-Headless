@@ -127,11 +127,19 @@ def rebuild_native_for_node(platform: str, app_root: Path, env: dict[str, str]) 
     """
     if platform == "linux":
         return
-    npm = shutil.which("npm")
+    npm = shutil.which("npm.cmd") if platform == "windows" else shutil.which("npm")
     if npm is None:
         raise SystemExit("npm is not on PATH; setup-node must run before this script")
     print(f"REBUILD better-sqlite3 for the bundled Node ABI: {app_root}")
-    run([npm, "rebuild", "better-sqlite3", "--no-audit", "--no-fund"], cwd=app_root, env=env)
+    if platform == "windows":
+        # CreateProcess cannot execute npm.cmd directly; go through cmd.exe.
+        run(
+            [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c",
+             f'"{npm}" rebuild better-sqlite3 --no-audit --no-fund'],
+            cwd=app_root, env=env,
+        )
+    else:
+        run([npm, "rebuild", "better-sqlite3", "--no-audit", "--no-fund"], cwd=app_root, env=env)
 
 
 def verify_native_modules(node_path: Path, app_root: Path, env: dict[str, str]) -> None:
