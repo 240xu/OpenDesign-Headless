@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Build one platform's OpenDesign headless bundle.
+
+Runs `tools-pack <platform> build`, stages the daemon + web payload with a
+standalone node runtime, writes the launcher/README, verifies prerequisites,
+archives the bundle, and smoke-runs it.
+
+Every platform must be built on its own runner: tools-pack copies the build
+machine's Node binary into `resources/open-design/bin/` and compiles native
+modules (better-sqlite3, node-pty, @ffmpeg-installer) for the build host.
+A bundle built on one OS cannot run on another.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import zipfile
+from pathlib import Path
+
+PACK_BY_PLATFORM = {"linux": "linux", "macos": "mac", "windows": "win"}
+TARGET_BY_PLATFORM = {"linux": "dir", "macos": "app", "windows": "zip"}
+
+
+def shell_command(argv: list[str]) -> str:
+    if os.name == "nt":
+        return subprocess.list2cmdline(argv)
+    return shlex.join(argv)
+
+
+def run(argv: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
+    print(f"+ {shell_command(argv)}", flush=True)
+    proc = subprocess.run(shell_command(argv), cwd=cwd, env=env, shell=True)
+    if proc.returncode != 0:
+        raise SystemExit(f"command failed with exit code {proc.returncode}: {shell_command(argv)}")
+
+
+def run_tee(argv: list[str], cwd: Path, env: dict[str, str], log_path: Path) -> str:
+    """Run a command, stream stdout+stderr to the console, and keep a copy."""
+    print(f"+ {shell_command(argv)}", flush=True)
+    chunks: list[str] = []
+    with log_path.open("w", encoding="utf-8") as log_file:
+        proc = subprocess.Popen(
+            shell_command(argv),
+            cwd=cwd,
+            env=env,
+            shell=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            chunks.append(line)
+            sys.stdout.write(line)
+            log_file.write(line)
+        code = proc.wait()
+    output = "".join(chunks)
+    if code != 0:
+        tail = "\n".join(output.splitlines()[-40:])
+        raise SystemExit(f"command failed with exit code {code}: {shell_command(argv)}\n--- output tail ---\n{tail}")
+    return output
+
+
+def require(path: Path, kind: str = "file", hint: str = "") -> None:
+    ok = path.is_dir() if kind == "dir" else path.is_file()
+    if ok:
+        print(f"OK    {path}")
+        return
+    message = f"MISSING {kind}: {path}"
+    if hint:
+        message += f"\n        {hint}"
+    raise SystemExit(message)
+
+
+def require_absent(path: Path, hint: str = "") -> None:
+    if not path.exists():
+        print(f"OK    absent: {path}")
+        return
+    message = f"UNEXPECTED: {path}"
+    if hint:
+        message += f"\n        {hint}"
+    raise SystemExit(message)
+
+
+def remove_tree(path: Path) -> None:
+    """rmtree that also clears read-only bits (Windows npm caches set them)."""
+    if not path.exists():
+        return
+
+    def onerror(func, target, _excinfo):  # type: ignore[no-untyped-def]
+        os.chmod(target, 0o700)
+        func(target)
+
+    shutil.rmtree(path, onerror=onerror)
+
+
+def copy_tree(source: Path, target: Path) -> None:
+    """copytree that tolerates pre-existing empty parents and keeps symlinks."""
+    remove_tree(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, target, symlinks=True)
+
+
+def node_major(node_path: Path) -> int:
+    output = subprocess.check_output([str(node_path), "--version"], text=True).strip()
+    if not output.startswith("v"):
+        raise SystemExit(f"unexpected node version output: {output!r}")
+    return int(output[1:].split(".")[0])
+
+
+def rebuild_native_for_node(platform: str, app_root: Path, env: dict[str, str]) -> None:
+    """Restore Node-ABI better-sqlite3 after tools-pack's Electron rebuild.
+
+    tools-pack runs @electron/rebuild for `better-sqlite3` on macOS and Windows
+    (win/app.ts, mac/app.ts) so the Electron desktop app can load it. This
+    bundle has no Electron and runs the daemon under the bundled Node 24, so the
+    Electron-ABI binding would fail with NODE_MODULE_VERSION mismatch. Rebuild
+    it for the current Node before archiving.
+    """
+    if platform == "linux":
+        return
+    npm = shutil.which("npm")
+    if npm is None:
+        raise SystemExit("npm is not on PATH; setup-node must run before this script")
+    print(f"REBUILD better-sqlite3 for the bundled Node ABI: {app_root}")
+    run([npm, "rebuild", "better-sqlite3", "--no-audit", "--no-fund"], cwd=app_root, env=env)
+
+
+def verify_native_modules(node_path: Path, app_root: Path, env: dict[str, str]) -> None:
+    """Load every native module the daemon needs, under the bundled Node."""
+    code = (
+        "const Database = require('better-sqlite3');"
+        "const db = new Database(':memory:');"
+        "db.exec('create table t(x)');"
+        "db.close();"
+        "require('node-pty');"
+        "process.stdout.write('native-ok')"
+    )
+    run([str(node_path), "-e", code], cwd=app_root, env=env)
+    print("OK    native modules load under the bundled Node (better-sqlite3, node-pty)")
+
+
+def ensure_node_runtime(platform: str, resources: Path) -> Path:
+    node_name = "node.exe" if platform == "windows" else "node"
+    node_path = resources / "bin" / node_name
+    if not node_path.exists():
+        source = shutil.which("node")
+        if source is None:
+            raise SystemExit("node is not on PATH; setup-node must run before this script")
+        node_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, node_path)
+        print(f"COPIED node runtime: {source} -> {node_path}")
+    if platform != "windows":
+        os.chmod(node_path, 0o755)
+    major = node_major(node_path)
+    if major != 24:
+        raise SystemExit(f"bundled node must be major 24, got {major} ({node_path})")
+    print(f"OK    bundled node major 24: {node_path}")
+    return node_path
+
+
+def stage_docs(workspace: Path, stage: Path, platform: str) -> None:
+    docs = stage / "docs"
+    docs.mkdir(parents=True, exist_ok=True)
+    for name in ("UPSTREAM-LIMITATIONS.md", "PLATFORMS.md"):
+        source = workspace / "docs" / name
+        if source.is_file():
+            shutil.copy2(source, docs / name)
+    if platform == "linux":
+        nginx_source = workspace / "examples" / "nginx" / "od-headless.conf"
+        if nginx_source.is_file():
+            (docs / "nginx").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(nginx_source, docs / "nginx" / "od-headless.conf")
+        systemd_source = workspace / "examples" / "systemd"
+        if systemd_source.is_dir():
+            shutil.copytree(systemd_source, docs / "systemd", dirs_exist_ok=True)
+            os.chmod(docs / "systemd" / "start.sh", 0o755)
+
+
+def make_tar_gz(stage: Path, archive_path: Path, bundle_name: str) -> None:
+    # Keep one top-level directory inside the archive so extraction does not
+    # scatter launcher/out/runtime into the caller's cwd.
+    with tarfile.open(archive_path, "w:gz") as tar:
+        tar.add(stage, arcname=bundle_name, recursive=True)
+    print(f"OK    archive: {archive_path}")
+
+
+def make_zip(stage: Path, archive_path: Path, bundle_name: str) -> None:
+    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for entry in sorted(stage.rglob("*"), key=lambda item: str(item.relative_to(stage))):
+            if entry.is_dir():
+                continue
+            relative = entry.relative_to(stage)
+            arcname = f"{bundle_name}/{str(relative).replace(os.sep, '/')}"
+            info = zipfile.ZipInfo(arcname)
+            info.date_time = time.localtime(entry.stat().st_mtime)[:6]
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = (entry.stat().st_mode & 0xFFFF) << 16
+            with entry.open("rb") as source, zf.open(info, "w") as target:
+                shutil.copyfileobj(source, target)
+    print(f"OK    archive: {archive_path}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build one OpenDesign headless bundle")
+    parser.add_argument("--platform", required=True, choices=sorted(PACK_BY_PLATFORM))
+    parser.add_argument("--arch", required=True, help="artifact arch label, e.g. x64 / arm64")
+    parser.add_argument("--archive", default=None, choices=["tar.gz", "zip"])
+    parser.add_argument("--namespace", default="stable")
+    parser.add_argument("--version", default="", help="upstream version label for the bundle README")
+    parser.add_argument("--out", required=True, help="tools-pack output root")
+    parser.add_argument("--dist", default="dist", help="release artifact directory")
+    parser.add_argument("--reuse", action="store_true",
+                        help="reuse an existing tools-pack namespace instead of rebuilding (debug)")
+    parser.add_argument("--skip-smoke", action="store_true")
+    args = parser.parse_args()
+
+    platform = args.platform
+    pack = PACK_BY_PLATFORM[platform]
+    target = TARGET_BY_PLATFORM[platform]
+    archive_format = args.archive or ("zip" if platform == "windows" else "tar.gz")
+    namespace = args.namespace
+
+    workspace = Path.cwd()
+    # In CI the harness is checked out at <workspace>/.ci, so sibling scripts
+    # must be resolved from __file__, never from cwd.
+    harness = Path(__file__).resolve().parent.parent
+    out_root = Path(args.out).resolve()
+    dist = Path(args.dist).resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+    dist.mkdir(parents=True, exist_ok=True)
+
+    env = os.environ.copy()
+    # headless.ts hardcodes webOutputMode="server"; forcing it here keeps the
+    # packed web payload aligned on macOS/Windows too. Without it tools-pack
+    # defaults mac/win to "standalone", which installs a prebundled web sidecar
+    # that the headless entry never uses.
+    env["OD_WEB_OUTPUT_MODE"] = "server"
+    env["ONNXRUNTIME_NODE_INSTALL_CUDA"] = "skip"
+    env["CI"] = "true"
+
+    build_log = out_root / f"tools-pack-{platform}.json"
+    ns_root = out_root / "out" / pack / "namespaces" / namespace
+    reusable = (
+        args.reuse
+        and (ns_root / "assembled" / "app" / "node_modules" / "@open-design" / "packaged" / "dist" / "headless.mjs").is_file()
+    )
+    if reusable:
+        print(f"REUSE existing namespace: {ns_root}")
+    else:
+        run_tee(
+            [
+                "pnpm", "exec", "tools-pack", pack, "build",
+                "--dir", str(out_root),
+                "--namespace", namespace,
+                "--portable",
+                "--to", target,
+                "--json",
+            ],
+            cwd=workspace,
+            env=env,
+            log_path=build_log,
+        )
+
+    assembled_root = ns_root / "assembled"
+    assembled = assembled_root / "app"
+    resources = ns_root / "resources" / "open-design"
+
+    require(ns_root, "dir", "tools-pack did not produce the expected namespace root")
+    require(assembled_root, "dir")
+    require(assembled, "dir")
+
+    # The web static export (apps/web/out) is not part of the @open-design/web
+    # tarball (`files` only lists .next). The server-mode sidecar serves it from
+    # the package root, so it must be copied into the assembled package.
+    web_package = assembled / "node_modules" / "@open-design" / "web"
+    web_out = web_package / "out"
+    static_export = workspace / "apps" / "web" / "out"
+    if not (web_out / "index.html").is_file():
+        if not (static_export / "index.html").is_file():
+            raise SystemExit(
+                "apps/web/out/index.html is missing. Run "
+                "`pnpm --filter @open-design/web build` (static export) before this script."
+            )
+        copy_tree(static_export, web_out)
+        print(f"COPIED web static export: {static_export} -> {web_out}")
+    require(web_out / "index.html")
+    require(web_package / "dist" / "sidecar" / "index.js")
+
+    require(resources, "dir", "resource tree missing; check the tools-pack --to target")
+    require(resources / "skills", "dir")
+    node_path = ensure_node_runtime(platform, resources)
+
+    # tools-pack always finishes with electron-builder (dir/app/zip), but a
+    # headless bundle ships the pre-electron-builder payload only. Dropping the
+    # Electron tree here saves ~2 GB before we duplicate assembled+resources
+    # into the staging directory, which matters on small runners.
+    remove_tree(ns_root / "builder")
+
+    # ---- staged bundle -----------------------------------------------------
+    stage = out_root / f"stage-{platform}"
+    remove_tree(stage)
+    staged_ns = stage / "out" / pack / "namespaces" / namespace
+    staged_ns.mkdir(parents=True, exist_ok=True)
+    copy_tree(assembled_root, staged_ns / "assembled")
+    copy_tree(resources, staged_ns / "resources" / "open-design")
+    (stage / "runtime" / pack).mkdir(parents=True, exist_ok=True)
+
+    run(
+        [sys.executable, str(harness / "scripts" / "make-launcher.py"), platform, pack, namespace, str(stage / "launcher")],
+        cwd=workspace,
+    )
+    run(
+        [sys.executable, str(harness / "scripts" / "make-readme.py"), platform, pack, namespace,
+         str(stage / "README.md"), args.arch, args.version],
+        cwd=workspace,
+    )
+    stage_docs(harness, stage, platform)
+
+    # macOS/Windows pack runs @electron/rebuild on better-sqlite3; this bundle
+    # runs under plain Node, so restore the Node ABI in the staged copy and
+    # prove both native modules load with the bundled runtime.
+    rebuild_native_for_node(platform, staged_ns / "assembled" / "app", env)
+    verify_native_modules(node_path, staged_ns / "assembled" / "app", env)
+
+    # ---- verification ------------------------------------------------------
+    print("--- verify staged bundle ---")
+    require(staged_ns / "assembled" / "app" / "node_modules" / "@open-design" / "packaged" / "dist" / "headless.mjs")
+    require(staged_ns / "assembled" / "app" / "node_modules" / "@open-design" / "daemon" / "dist" / "sidecar" / "index.js")
+    require(staged_ns / "assembled" / "app" / "node_modules" / "@open-design" / "web" / "dist" / "sidecar" / "index.js")
+    require(staged_ns / "assembled" / "app" / "node_modules" / "@open-design" / "web" / "out" / "index.html")
+    require(staged_ns / "resources" / "open-design" / "bin" / ("node.exe" if platform == "windows" else "node"))
+    require(staged_ns / "resources" / "open-design" / "skills", "dir")
+    require_absent(
+        staged_ns / "assembled" / "app" / "node_modules" / "electron",
+        "headless bundles must not ship Electron",
+    )
+    patched_config = staged_ns / "assembled" / "app" / "node_modules" / "@open-design" / "web" / "next.config.ts"
+    if patched_config.is_file() and "hasCmsHostReleaseInputs" in patched_config.read_text(encoding="utf-8", errors="ignore"):
+        print(f"OK    next.config carries the CMS fingerprint fix: {patched_config}")
+    else:
+        raise SystemExit(
+            f"next.config is missing the CMS fingerprint fix "
+            f"(upstream 0.27.3 already ships it): {patched_config}"
+        )
+
+    # ---- archive -----------------------------------------------------------
+    archive_name = f"OpenDesign-Headless-{platform}-{args.arch}.{archive_format}"
+    archive_path = dist / archive_name
+    bundle_name = f"OpenDesign-Headless-{platform}-{args.arch}"
+    if archive_format == "zip":
+        make_zip(stage, archive_path, bundle_name)
+    else:
+        make_tar_gz(stage, archive_path, bundle_name)
+
+    # ---- smoke -------------------------------------------------------------
+    if not args.skip_smoke:
+        run(
+            [sys.executable, str(harness / "scripts" / "smoke-headless.py"),
+             str(archive_path), platform, pack, namespace],
+            cwd=workspace,
+        )
+    else:
+        print("SKIP  smoke (--skip-smoke)")
+
+    print(json.dumps({
+        "platform": platform,
+        "arch": args.arch,
+        "archive": str(archive_path),
+        "bytes": archive_path.stat().st_size,
+        "node": str(node_path),
+        "namespace": namespace,
+    }, indent=2))
+
+
+if __name__ == "__main__":
+    main()

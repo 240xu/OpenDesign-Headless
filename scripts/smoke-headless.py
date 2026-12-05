@@ -1,20 +1,33 @@
 #!/usr/bin/env python3
-"""解包后直接起 launcher，判定 headless 是否真能启动。
+"""Extract a packaged bundle, start the launcher, and prove the web UI serves.
 
-只判定**真实失败特征**，不用宽泛的 "not found" —— 那会误杀正常日志。
-成功判据：exit 0（官方主进程 print URL 后自行 return）或 124（超时仍在跑），
-且日志里没有下列任一特征。
+The launcher is a *bootstrap*: `headless.mjs` spawns a detached supervisor and
+exits 0. The supervisor's stdio is `ignore, ignore, ignore`, so the URL is never
+printed to the launcher's stdout. Readiness is therefore detected from the
+process tree: find the bundle's node processes, enumerate their listening TCP
+ports, and require an HTTP 200 on one of them.
+
+That check must pass before an artifact is uploaded.
+
+Exit codes: 0 success, 1 failure (log tails are printed for CI).
 """
+from __future__ import annotations
+
+import json
 import os
 import pathlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import zipfile
+from urllib.error import URLError
+from urllib.request import urlopen
 
-tarball, ns = sys.argv[1], sys.argv[2]
 FAIL_PATTERNS = [
     r"Cannot find module",
     r"ERR_MODULE_NOT_FOUND",
@@ -23,53 +36,243 @@ FAIL_PATTERNS = [
     r"ENOENT.*layout\.tsx",
     r"exited before a generation became ready",
     r"exec: .*: not found",
+    r"daemon did not report a URL",
+    r"web sidecar did not become ready",
 ]
+BOOT_TIMEOUT_SECONDS = 300
+PROCESS_GRACE_SECONDS = 90
 
-with tempfile.TemporaryDirectory() as d:
-    d = pathlib.Path(d)
-    with tarfile.open(tarball) as t:
-        t.extractall(d)
-    launcher = d / "launcher" / f"open-design-headless-{ns}"
-    launcher.chmod(0o755)
-    log = d / "run.log"
-    # 官方 headless 正常路径是 exit 0（主进程打印 URL 后自行 return）。
-    # 90 秒还没退出 = sidecar 永不就绪的挂死状态，必须判失败 ——
-    # 之前的实现把 124 也当通过，坏产物能混进 release。
-    timed_out = False
+
+def run(argv: list[str], timeout: int = 20) -> str:
     try:
-        with open(log, "wb") as fh:
-            proc = subprocess.Popen(
-                [str(launcher)], stdout=fh, stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-            try:
-                code = proc.wait(timeout=90)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                code = 124
-    finally:
-        # 官方主进程 return 后 supervisor 会被 reparent 到 init，必须按进程组清干净，
-        # 否则 CI runner 上留孤儿进程。
-        try:
-            subprocess.run(["pkill", "-9", "-f", f"open-design-headless-{ns}"],
-                           check=False)
-            if "proc" in dir() and proc.poll() is None:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except Exception:
-            pass
-    text = log.read_text(errors="ignore")
-    print(f"launcher exit={code}")
-    print("--- tail ---")
-    print("\n".join(text.splitlines()[-40:]))
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return (proc.stdout or "") + (proc.stderr or "")
 
-    hits = [p for p in FAIL_PATTERNS if re.search(p, text)]
-    if hits:
-        print("FAIL: matched failure signatures:", hits)
-        sys.exit(1)
-    if timed_out:
-        print("FAIL: launcher did not exit within 90s (sidecar never became ready)")
-        sys.exit(1)
-    if code != 0:
-        print(f"FAIL: unexpected exit code {code} (expected 0)")
-        sys.exit(1)
-    print("SMOKE PASS")
+
+def extract(archive: pathlib.Path, destination: pathlib.Path) -> pathlib.Path:
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                path = zf.extract(info, destination)
+                mode = (info.external_attr >> 16) & 0xFFFF
+                if mode:
+                    os.chmod(path, mode)
+    else:
+        with tarfile.open(archive) as tar:
+            try:
+                tar.extractall(destination, filter="tar")
+            except TypeError:
+                # Python < 3.12 has no extraction filters.
+                tar.extractall(destination)
+    # The archive may or may not carry a top-level bundle directory.
+    if (destination / "launcher").is_dir():
+        return destination
+    children = [item for item in destination.iterdir() if (item / "launcher").is_dir()]
+    if len(children) == 1:
+        return children[0]
+    raise SystemExit(f"cannot locate bundle root under {destination}")
+
+
+def launcher_path(root: pathlib.Path, platform: str, namespace: str) -> pathlib.Path:
+    name = f"opendesign-headless-{namespace}"
+    if platform == "windows":
+        name += ".cmd"
+    return root / "launcher" / name
+
+
+def read_logs(root: pathlib.Path) -> str:
+    parts: list[str] = []
+    for path in sorted(root.glob("runtime/*/namespaces/*/logs/*/latest.log")):
+        try:
+            parts.append(f"--- {path.relative_to(root)} ---\n{path.read_text(encoding='utf-8', errors='ignore')}")
+        except OSError:
+            continue
+    return "\n".join(parts)
+
+
+def fatal_signature(log: str) -> str | None:
+    for pattern in FAIL_PATTERNS:
+        match = re.search(pattern, log)
+        if match:
+            return match.group(0)
+    return None
+
+
+def bundle_pids(root: pathlib.Path) -> list[int]:
+    if os.name == "nt":
+        quoted = str(root).replace("'", "''")
+        script = (
+            "Get-CimInstance Win32_Process | "
+            f"Where-Object {{ $_.CommandLine -like '*{quoted}*' }} | "
+            "Select-Object -ExpandProperty ProcessId"
+        )
+        out = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], timeout=30)
+        return sorted({int(item) for item in out.split() if item.strip().isdigit()})
+
+    out = run(["pgrep", "-f", str(root)])
+    pids = {int(item) for item in out.split() if item.isdigit()}
+    pids.discard(os.getpid())
+    return sorted(pids)
+
+
+def listening_ports(pids: list[int]) -> list[int]:
+    if not pids:
+        return []
+
+    if os.name == "nt":
+        id_list = ",".join(str(pid) for pid in pids)
+        script = (
+            f"$p = @({id_list}); "
+            "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | "
+            "Where-Object { $p -contains $_.OwningProcess } | "
+            "Select-Object -ExpandProperty LocalPort"
+        )
+        out = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], timeout=30)
+        return sorted({int(item) for item in out.split() if item.strip().isdigit()})
+
+    lsof = shutil.which("lsof")
+    if lsof:
+        out = run([lsof, "-nP", "-a", "-p", ",".join(str(pid) for pid in pids),
+                   "-iTCP", "-sTCP:LISTEN", "-Fn"])
+        return sorted({int(match.group(1)) for match in re.finditer(r"^n.*:(\d+)$", out, re.M)})
+
+    # Fallback for minimal Linux images without lsof.
+    out = run(["ss", "-ltnp"])
+    ports: set[int] = set()
+    wanted = set(pids)
+    for line in out.splitlines():
+        match = re.search(r"pid=(\d+)", line)
+        if match is None or int(match.group(1)) not in wanted:
+            continue
+        local = line.split()[3] if len(line.split()) > 3 else ""
+        port_match = re.search(r":(\d+)$", local)
+        if port_match:
+            ports.add(int(port_match.group(1)))
+    return sorted(ports)
+
+
+def probe(port: int) -> bool:
+    try:
+        with urlopen(f"http://127.0.0.1:{port}/", timeout=4) as response:
+            return response.status == 200
+    except (URLError, OSError, ValueError):
+        return False
+
+
+def cleanup(process: subprocess.Popen[bytes], root: pathlib.Path) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        quoted = str(root).replace("'", "''")
+        script = (
+            "Get-CimInstance Win32_Process | "
+            f"Where-Object {{ $_.CommandLine -like '*{quoted}*' }} | "
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+        )
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(os.getpgid(process.pid), sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        time.sleep(1.0)
+    for pid in bundle_pids(root):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def main() -> None:
+    if len(sys.argv) != 5:
+        raise SystemExit("usage: smoke-headless.py <archive> <platform> <pack> <namespace>")
+    archive = pathlib.Path(sys.argv[1]).resolve()
+    platform, pack, namespace = sys.argv[2:5]
+
+    with tempfile.TemporaryDirectory(prefix="od-headless-smoke-") as tmp:
+        tmp_path = pathlib.Path(tmp)
+        root = extract(archive, tmp_path)
+        launcher = launcher_path(root, platform, namespace)
+        if not launcher.is_file():
+            raise SystemExit(f"launcher missing after extraction: {launcher}")
+
+        log_path = tmp_path / "run.log"
+        env = os.environ.copy()
+        env.pop("OD_ROOT", None)
+
+        if platform == "windows":
+            argv = ["cmd.exe", "/d", "/s", "/c", str(launcher)]
+            popen_extra = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}  # type: ignore[attr-defined]
+        else:
+            os.chmod(launcher, 0o755)
+            argv = [str(launcher)]
+            popen_extra = {"start_new_session": True}
+
+        print(f"+ {argv}", flush=True)
+        started = time.time()
+        with log_path.open("wb") as log_file:
+            process = subprocess.Popen(
+                argv,
+                cwd=root,
+                env=env,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                **popen_extra,
+            )
+
+            try:
+                url_port: int | None = None
+                last_pids: list[int] = []
+                while time.time() - started < BOOT_TIMEOUT_SECONDS:
+                    logs = read_logs(root)
+                    fatal = fatal_signature(logs)
+                    if fatal:
+                        raise SystemExit(
+                            f"smoke failed: fatal signature {fatal!r}\n--- logs ---\n{logs[-6000:]}"
+                        )
+
+                    last_pids = bundle_pids(root)
+                    if last_pids:
+                        for port in listening_ports(last_pids):
+                            if probe(port):
+                                url_port = port
+                                break
+                    if url_port is not None:
+                        break
+
+                    if not last_pids and time.time() - started > PROCESS_GRACE_SECONDS:
+                        raise SystemExit(
+                            "smoke failed: no bundle process appeared within "
+                            f"{PROCESS_GRACE_SECONDS}s\n--- launcher log ---\n"
+                            f"{log_path.read_text(encoding='utf-8', errors='ignore')[-4000:]}"
+                        )
+                    time.sleep(2.0)
+
+                if url_port is None:
+                    logs = read_logs(root) + log_path.read_text(encoding="utf-8", errors="ignore")
+                    raise SystemExit(
+                        f"smoke failed: no listening web port returned 200 within {BOOT_TIMEOUT_SECONDS}s\n"
+                        f"--- pids --- {last_pids}\n--- logs ---\n{logs[-6000:]}"
+                    )
+            finally:
+                cleanup(process, root)
+
+        elapsed = round(time.time() - started, 1)
+        url = f"http://127.0.0.1:{url_port}"
+        print(f"smoke OK: {url} served HTTP 200 in {elapsed}s")
+        print(json.dumps({
+            "url": url,
+            "seconds": elapsed,
+            "platform": platform,
+            "pack": pack,
+            "pids": last_pids,
+        }))
+
+
+if __name__ == "__main__":
+    main()

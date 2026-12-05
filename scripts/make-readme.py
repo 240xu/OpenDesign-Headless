@@ -1,58 +1,162 @@
 #!/usr/bin/env python3
-"""生成 bundle 内 README。"""
+"""Generate the README that ships inside an OpenDesign-Headless bundle.
+
+Usage: make-readme.py <platform> <pack> <namespace> <outfile> <arch> [version]
+"""
+from __future__ import annotations
+
 import pathlib
 import sys
 
-ns = sys.argv[1]
-dest = pathlib.Path(sys.argv[2])
+PLATFORM_TITLES = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}
 
-dest.write_text(f"""# OpenDesign headless bundle ({ns})
+COMMON_LAYOUT = """```
+.
+├── launcher/          start script (this is the CLI entry point)
+├── out/{pack}/namespaces/{ns}/
+│   ├── assembled/app/                 daemon, web, packaged entry
+│   └── resources/open-design/         node runtime, skills, design systems, plugins
+├── runtime/{pack}/                    data dir (created on first run)
+├── docs/                              upstream limitations and platform notes
+└── README.md
+```
+"""
 
-纯 headless 运行集：daemon + web，**无 Electron**。
 
-## 部署
+def quick_start(platform: str, archive_name: str, deploy_dir: str, ns: str) -> str:
+    if platform == "windows":
+        return f"""```powershell
+Expand-Archive .\\{archive_name} -DestinationPath .
+cd {deploy_dir}
+.\\launcher\\opendesign-headless-{ns}.cmd
+```
 
-    tar -xzf od-headless-{ns}.tar.gz -C ~/od-stable
-    ~/od-stable/launcher/open-design-headless-{ns}
+The launcher prints the web URL (for example `http://127.0.0.1:53124`), then the
+supervisor keeps running in the background. Open that URL in a browser."""
+    if platform == "macos":
+        return f"""```sh
+tar -xzf {archive_name}
+cd {deploy_dir}
+# Only needed when the archive came from a browser download (quarantine bit):
+xattr -dr com.apple.quarantine .
+./launcher/opendesign-headless-{ns}
+```
 
-启动后 daemon/web 监听 `127.0.0.1` 动态端口；用官方 status IPC 查实际 URL。
-数据落在 `runtime/linux`。
+The launcher prints the web URL, then the supervisor keeps running. Open that
+URL in a browser."""
+    return f"""```sh
+tar -xzf {archive_name}
+cd {deploy_dir}
+./launcher/opendesign-headless-{ns}
+```
 
-**保活注意**：官方 headless 主进程打印 URL 后会主动 return（supervisor 被
-reparent 到 init），因此 systemd 直接用 `Type=simple` 跑 launcher 会看到
-「主进程正常退出」并连带 SIGKILL 整棵 cgroup。需要包装脚本盯住 sidecar
-状态 IPC 维持存活。
+The launcher prints the web URL, then the supervisor keeps running. Open that
+URL in a browser."""
 
-## 反向代理必需的两条修正（缺一不可）
 
-上游打包树的 `PACKAGED_CHILD_ENV_ALLOWLIST` 不转发 `OD_ALLOWED_ORIGINS`，
-`entry-layout.css` 又在 ≤1080px 把侧栏轨道归零。两者都必须在 nginx 层修，
-见本包内 `docs/nginx/od-headless.conf`：
+def platform_notes(platform: str, arch: str) -> str:
+    if platform == "macos":
+        hardware = "Apple Silicon (arm64)" if arch == "arm64" else "Intel (x64)"
+        return f"""## macOS notes
 
-    location / {{
-        include /etc/nginx/snippets/od-headless.conf;
-        proxy_pass http://127.0.0.1:<portal-port>;
-        proxy_request_buffering off;
-        proxy_buffering off;
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-    }}
+- **Unsigned build.** There is no Apple Developer ID signature or notarization.
+  A browser-downloaded archive gets the quarantine bit; clear it with
+  `xattr -dr com.apple.quarantine .` before the first launch. Downloads via
+  `curl` do not set the bit.
+- Built on a {hardware} runner. The bundled node and the native modules are
+  {arch}-only; they will not run on the other Mac architecture.
+- Agent CLIs (Claude Code, Codex, Cursor, OpenCode, Qwen, ...) must be on the
+  `PATH` of the process that starts the launcher. Finder-launched apps do not
+  inherit your shell `PATH`; run the launcher from Terminal (or add the CLIs to
+  the login environment)."""
+    if platform == "windows":
+        return f"""## Windows notes
 
-| 修正 | 不做的后果 |
-| --- | --- |
-| `proxy_set_header Origin ""` | 所有写请求 403，建项目/发消息全失败 |
-| `Accept-Encoding ""` + `gzip off` + `sub_filter` | 窄窗侧栏按钮点不动 |
+- **Unsigned build.** There is no Authenticode signature, so SmartScreen may
+  warn on first launch. The archive is a plain zip, not an installer.
+- Built on a Windows x64 runner. The bundled `node.exe` and the native modules
+  (better-sqlite3, node-pty) are {arch}-only.
+- Agent CLIs must be on `PATH` of the process that starts the launcher. If you
+  launch from Explorer, the process inherits the user environment, not the
+  shell's; run from PowerShell/CMD if a CLI is only visible there.
+- Run the `.cmd` from a console; closing the console stops the launcher, but the
+  sidecar supervisor may stay alive (see Stop)."""
+    return """## Linux notes
 
-**代价**：daemon 自身的 origin 校验失效，认证必须由 nginx 负责。
-证据与升级复验清单见本包内 `docs/UPSTREAM-LIMITATIONS.md`。
+- Built on `ubuntu-latest` (Ubuntu 24.04). The bundle is linked against that
+  runner's glibc, so very old distros (Ubuntu 22.04, Debian 12) may refuse to
+  start it. Rebuild on an older image if you need a lower glibc baseline.
+- The bundle does not need Electron, FUSE, or a display server. It is intended
+  for SSH/WSL2/headless servers.
+- Behind nginx, two proxy-side fixes are mandatory: blank `Origin` and the
+  narrow-window rail injection. See `docs/nginx/od-headless.conf` and
+  `docs/UPSTREAM-LIMITATIONS.md`. Without them every write returns 403 and the
+  sidebar toggle is dead below 1080px."""
 
-## 结构
 
-    out/linux/namespaces/{ns}/assembled/   应用主体（含 web/out 静态导出）
-    out/linux/namespaces/{ns}/resources/   bundled node + vela
-    runtime/linux/                         运行期数据/状态
-    docs/nginx/od-headless.conf            两条必需的反代修正（可直接 include）
-    docs/UPSTREAM-LIMITATIONS.md           为何需要这两条，附实测证据
-    launcher/open-design-headless-{ns}     启动脚本
-""")
-print(f"readme written: {dest}")
+def main() -> None:
+    if len(sys.argv) < 6:
+        raise SystemExit("usage: make-readme.py <platform> <pack> <namespace> <outfile> <arch> [version]")
+    platform, pack, namespace, outfile_raw, arch = sys.argv[1:6]
+    version = sys.argv[6] if len(sys.argv) > 6 else ""
+    if platform not in PLATFORM_TITLES:
+        raise SystemExit(f"unsupported platform: {platform}")
+
+    archive_name = f"OpenDesign-Headless-{platform}-{arch}." + ("zip" if platform == "windows" else "tar.gz")
+    deploy_dir = f"OpenDesign-Headless-{platform}-{arch}"
+    version_line = f"Upstream OpenDesign **{version}**. " if version else ""
+
+    text = f"""# OpenDesign Headless — {PLATFORM_TITLES[platform]} {arch}
+
+{version_line}Headless runtime for
+[nexu-io/open-design](https://github.com/nexu-io/open-design): daemon + web,
+**no Electron**. Built from unmodified upstream source; the CMS-fingerprint
+fix is verified present in the packaged web payload (guard only, no local patch).
+
+## Quick start
+
+{quick_start(platform, archive_name, deploy_dir, namespace)}
+
+## Layout
+
+{COMMON_LAYOUT.format(pack=pack, ns=namespace)}
+
+## Data, port, environment
+
+- Data directory: `runtime/{pack}/` inside the bundle. Override with an
+  **absolute** `OD_DATA_DIR`.
+- The daemon and web sidecar bind loopback and pick an ephemeral port; the URL
+  is printed at startup. There is no fixed port to configure.
+- `OD_ROOT` relocates the bundle root for the launcher.
+- `OD_RESOURCE_ROOT` and `OD_PACKAGED_NAMESPACE` are set by the launcher; do not
+  override them unless you moved the payload.
+- `OD_ALLOWED_ORIGINS` is read by the daemon but **not forwarded** to it in
+  packaged builds (`PACKAGED_CHILD_ENV_ALLOWLIST` omits it). Behind a reverse
+  proxy, use the nginx `Origin` workaround instead of this variable.
+
+## Stop
+
+`Ctrl+C` in the console stops the launcher process. The sidecar supervisor may
+be reparented and keep running:
+
+{"```powershell" if platform == "windows" else "```sh"}
+{"Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*OpenDesign-Headless*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }" if platform == "windows" else "pkill -f 'OpenDesign-Headless'"}
+```
+
+## Upgrade
+
+Replace the bundle directory with the new artifact and keep `runtime/{pack}/`.
+Re-apply the nginx snippet on Linux after every upgrade — a fresh bundle does
+not carry proxy-side fixes.
+
+{platform_notes(platform, arch)}
+"""
+
+    dest = pathlib.Path(outfile_raw)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(text, encoding="utf-8", newline="\n")
+    print(f"readme written: {dest}")
+
+
+if __name__ == "__main__":
+    main()
