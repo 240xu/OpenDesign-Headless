@@ -406,3 +406,69 @@ jobs:
               --title "OpenDesign Headless $VERSION" --notes "$notes"
             echo "created release $TAG (target=$GITHUB_SHA)"
           fi
+
+  publish-npm:
+    name: Publish npm wrapper
+    needs: [resolve, release]
+    # 只有本次真的产出了新 release 才发 npm；重跑同版本会在 check 步骤跳过。
+    if: |
+      !cancelled() &&
+      needs.resolve.outputs.should_build == 'true' &&
+      needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Set wrapper version from the upstream release
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd npm/opendesign-headless
+          VERSION="${VERSION#v}"
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = process.env.VERSION;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
+          npm pkg get version
+
+      - name: Check whether this version is already published
+        id: check
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION#v}"
+          if npm view "opendesign-headless@$VERSION" version \
+              --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "opendesign-headless@$VERSION already exists; skipping publish"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish to npm
+        if: steps.check.outputs.published != 'true'
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd npm/opendesign-headless
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            # Token path: works immediately. Remove the secret and configure a
+            # Trusted Publisher on npmjs.com to switch to OIDC-only publishing.
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$HOME/.npmrc"
+            npm publish --access public --registry=https://registry.npmjs.org
+          else
+            # OIDC path: requires `npm trust github` / npmjs.com Trusted Publisher.
+            npm publish --access public --provenance --registry=https://registry.npmjs.org
+          fi
