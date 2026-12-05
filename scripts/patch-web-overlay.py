@@ -16,15 +16,17 @@ from pathlib import Path
 MARKER = "withRailOverlay"
 ZLIB_IMPORT = 'import { brotliCompressSync, brotliDecompressSync, deflateSync, gunzipSync, gzipSync, inflateSync } from "node:zlib";'
 
+# Keep the backdrop inside .entry: a body-level fixed backdrop paints above
+# the entry's fixed rail in this shell, dimming and blocking every rail button.
 STYLE = """<style id="od-rail-overlay-fix">
 @media (max-width:1080px){
   .entry-shell--no-header .entry.entry--rail-open{grid-template-columns:0 minmax(0,1fr)!important}
   .entry.entry--rail-open>.entry-main{grid-column:2/-1!important}
-  .entry--rail-open .entry-nav-rail{position:fixed!important;inset:0 auto 0 0!important;width:var(--entry-rail-width,236px)!important;max-width:min(86vw,320px)!important;height:100dvh!important;z-index:1000!important;pointer-events:auto!important;overflow-y:auto!important;overflow-x:hidden!important;background:var(--bg-elevated,var(--bg-panel,#fff))!important;box-shadow:0 24px 80px #0000003d!important;border-right:1px solid var(--border,#e5e5e5)!important;transform:none!important}
+  .entry--rail-open .entry-nav-rail{position:fixed!important;inset:var(--workspace-tabs-chrome-height,44px) auto 0 0!important;width:var(--entry-rail-width,236px)!important;max-width:min(86vw,320px)!important;height:auto!important;z-index:1000!important;pointer-events:auto!important;overflow-y:auto!important;overflow-x:hidden!important;background:var(--bg-elevated,var(--bg-panel,#fff))!important;box-shadow:0 24px 80px #0000003d!important;border-right:1px solid var(--border,#e5e5e5)!important;transform:none!important}
   .entry--rail-open .entry-nav-rail__panel{margin:0 12px 8px!important}
-  .od-rail-overlay-backdrop{position:fixed;inset:0;background:#00000047;z-index:999}
+  .od-rail-overlay-backdrop{position:fixed;inset:var(--workspace-tabs-chrome-height,44px) 0 0 0;background:#00000047;z-index:999}
   html.od-rail-overlay-open{overflow:hidden}
-  .od-rail-overlay-opener{position:fixed;top:52px;left:12px;z-index:1001;width:38px;height:38px;border-radius:12px;border:1px solid var(--border,#ddd);background:var(--bg-elevated,#fff);box-shadow:0 6px 20px #0000001f;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--text,#111)}
+  .od-rail-overlay-opener{position:fixed;top:calc(var(--workspace-tabs-chrome-height,44px) + 8px);left:12px;z-index:1001;width:38px;height:38px;border-radius:12px;border:1px solid var(--border,#ddd);background:var(--bg-elevated,#fff);box-shadow:0 6px 20px #0000001f;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--text,#111)}
   .od-rail-overlay-opener[hidden]{display:none!important}
 }
 </style>"""
@@ -61,12 +63,16 @@ SCRIPT = """<script id="od-rail-overlay-fix-script">
     var hasRail = !!document.querySelector('.entry-nav-rail');
     var active = mq.matches && isOpen();
     document.documentElement.classList.toggle('od-rail-overlay-open', active);
-    if (active && !backdrop) {
+    if (active && (!backdrop || !backdrop.isConnected)) {
       backdrop = document.createElement('div');
       backdrop.className = 'od-rail-overlay-backdrop';
       backdrop.setAttribute('aria-hidden', 'true');
       backdrop.addEventListener('click', close);
-      document.body.appendChild(backdrop);
+    }
+    if (active && backdrop) {
+      var entry = document.querySelector('.entry');
+      var rail = document.querySelector('.entry-nav-rail');
+      if (entry && backdrop.parentElement !== entry) entry.insertBefore(backdrop, rail);
     } else if (!active && backdrop) {
       backdrop.remove();
       backdrop = null;
