@@ -152,7 +152,24 @@ def rebuild_native_for_node(platform: str, app_root: Path, env: dict[str, str]) 
         # with the host node instead, which needs no batch shim at all.
         npm_cli = Path(npm).with_name("node_modules") / "npm" / "bin" / "npm-cli.js"
         node = shutil.which("node") or str(Path(npm).with_name("node.exe"))
-        if npm_cli.is_file():
+        gyp_js = npm_cli.parent.parent / "node_modules" / "node-gyp" / "bin" / "node-gyp.js"
+        if gyp_js.is_file():
+            # `npm rebuild` was a no-op here: the copied tree still carried the
+            # Electron 41 binding (ABI 145) that tools-pack had just built.
+            # Compile explicitly against the bundled Node's ABI instead of
+            # relying on npm's lifecycle-script heuristics.
+            version = subprocess.check_output([node, "--version"], text=True).strip().lstrip("v")
+            print(f"REBUILD node-gyp target Node {version} (ABI for the bundled runtime)")
+            clean_env = {k: v for k, v in env.items() if not k.lower().startswith("npm_config_")}
+            run(
+                [node, str(gyp_js), "rebuild", "--release",
+                 f"--target={version}",
+                 "--dist-url=https://nodejs.org/download/release",
+                 "--arch=x64"],
+                cwd=app_root / "node_modules" / "better-sqlite3",
+                env=clean_env,
+            )
+        elif npm_cli.is_file():
             run([node, str(npm_cli), "rebuild", "better-sqlite3", "--no-audit", "--no-fund"],
                 cwd=app_root, env=env)
         else:
