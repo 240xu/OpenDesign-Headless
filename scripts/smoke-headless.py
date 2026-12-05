@@ -250,6 +250,8 @@ def main() -> None:
                             "smoke failed: no bundle process appeared within "
                             f"{PROCESS_GRACE_SECONDS}s\n--- launcher log ---\n"
                             f"{log_path.read_text(encoding='utf-8', errors='ignore')[-4000:]}"
+                            "\n--- sidecar logs ---\n"
+                            f"{read_logs(root)[-8000:]}"
                         )
                     time.sleep(2.0)
 

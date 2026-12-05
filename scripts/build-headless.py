@@ -306,6 +306,17 @@ def main() -> None:
     assembled = assembled_root / "app"
     resources = ns_root / "resources" / "open-design"
 
+    if platform == "windows":
+        # tools-pack's win packer never leaves a namespace-root `assembled/`
+        # tree: `prepareWinPackagedApp` builds it in the cache and then
+        # electron-builder materialises the app under builder/win-unpacked.
+        # `--to zip` keeps that unpacked tree around, so stage the real
+        # packaged app (resources/app) and its resource root from there.
+        win_unpacked = ns_root / "builder" / "win-unpacked"
+        assembled_root = win_unpacked / "resources" / "app"
+        assembled = assembled_root
+        resources = win_unpacked / "resources" / "open-design"
+
     require(ns_root, "dir", "tools-pack did not produce the expected namespace root")
     require(assembled_root, "dir")
     require(assembled, "dir")
@@ -334,8 +345,11 @@ def main() -> None:
     # tools-pack always finishes with electron-builder (dir/app/zip), but a
     # headless bundle ships the pre-electron-builder payload only. Dropping the
     # Electron tree here saves ~2 GB before we duplicate assembled+resources
-    # into the staging directory, which matters on small runners.
-    remove_tree(ns_root / "builder")
+    # into the staging directory, which matters on small runners. Windows is
+    # the exception: its unpacked tree is the only place holding the packaged
+    # app, so it is removed after the staged copies are made.
+    if platform != "windows":
+        remove_tree(ns_root / "builder")
 
     # ---- staged bundle -----------------------------------------------------
     stage = out_root / f"stage-{platform}"
@@ -344,6 +358,8 @@ def main() -> None:
     staged_ns.mkdir(parents=True, exist_ok=True)
     copy_tree(assembled_root, staged_ns / "assembled")
     copy_tree(resources, staged_ns / "resources" / "open-design")
+    if platform == "windows":
+        remove_tree(ns_root / "builder")
     (stage / "runtime" / pack).mkdir(parents=True, exist_ok=True)
 
     run(
