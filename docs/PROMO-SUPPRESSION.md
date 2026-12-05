@@ -1,6 +1,6 @@
 # 促销弹窗抑制：官方途径与本仓库实践
 
-本仓库构建的 OpenDesign Linux headless bundle，会在首页遇到三类「促销/提示」表面。
+本仓库构建的 OpenDesign-Headless bundle（三个平台同一套 packaged 运行时），会在首页遇到三类「促销/提示」表面。
 它们都挂 `pointer-events: auto` 的全屏遮罩（`.dialog_backdrop.modal-backdrop`），
 在窄窗口下会把 composer 输入框和左上角侧栏按钮整个盖住 —— 点不到。
 

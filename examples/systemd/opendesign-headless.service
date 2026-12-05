@@ -1,0 +1,20 @@
+[Unit]
+Description=OpenDesign Headless
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Replace with the user that owns the bundle and its runtime/ directory.
+User=od
+WorkingDirectory=/opt/opendesign-headless
+ExecStart=/opt/opendesign-headless/bin/start.sh
+# The headless process tree is detached from the launcher; kill it by the
+# bundle's unique path so a stop does not take down unrelated node processes.
+ExecStop=/bin/sh -c "pkill -f '/opt/opendesign-headless/out/' || true"
+Restart=always
+RestartSec=5
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

@@ -1,135 +1,142 @@
-# OpenDesign for Linux
+# OpenDesign Headless
 
-Prebuilt Linux artifacts for [nexu-io/open-design](https://github.com/nexu-io/open-design),
-produced by GitHub Actions from **unmodified upstream source**.
+Prebuilt **headless** artifacts for [nexu-io/open-design](https://github.com/nexu-io/open-design):
+daemon + web, **no Electron**, on Linux, macOS and Windows. This is an
+unofficial, third-party build harness — it is not published by or affiliated
+with nexu-io. Bundles are built from **unmodified upstream source**; the only local source
+step is an idempotent regression guard for the CMS-fingerprint fix. 0.27.3
+already ships this fix; upstream PR #8538 remains open.
 
-Upstream publishes no Linux binaries — 40 releases, 228 assets, zero Linux
-files. This repository fills that gap with two artifacts per release.
+Upstream publishes no Linux desktop artifact: the 0.27.3 release ships only
+`mac-arm64.dmg`, `mac-x64.dmg` and `win-x64-setup.exe`, the stable release
+lane keeps Linux disabled (`vars.ENABLE_STABLE_LINUX`), and the packaged
+headless lifecycle (`tools-pack linux ... --headless`) exists for Linux only.
+Tracked upstream issues: [#5531](https://github.com/nexu-io/open-design/issues/5531),
+[#4368](https://github.com/nexu-io/open-design/issues/4368),
+[#8363](https://github.com/nexu-io/open-design/issues/8363),
+[#8840](https://github.com/nexu-io/open-design/issues/8840). This repository
+fills those gaps with one install layout on all three platforms.
 
-| Asset | Contents | Use |
+| Asset | Platform | Runtime |
 |---|---|---|
-| `od-headless-stable.tar.gz` | daemon + web sidecar, **no Electron** | Self-hosted server behind nginx |
-| `Open.Design-stable.AppImage` | full desktop build | Local desktop app |
+| `OpenDesign-Headless-linux-x64.tar.gz` | Linux x64 | daemon + web, no Electron |
+| `OpenDesign-Headless-macos-arm64.tar.gz` | macOS arm64 (Apple Silicon) | daemon + web, no Electron |
+| `OpenDesign-Headless-windows-x64.zip` | Windows x64 | daemon + web, no Electron |
+| `SHA256SUMS` | all platforms | checksum manifest for the three archives |
+
+The release carries only the three archives above plus `SHA256SUMS`. Legacy
+assets from the retired Linux-only workflow — `od-headless-stable.tar.gz`,
+`Open.Design-stable.AppImage` — are cleaned up from the release on update; do
+not rely on them.
+
+Each bundle is **platform-locked**: the bundled Node runtime is copied from the
+build runner and native modules (`better-sqlite3`, `node-pty`,
+`@ffmpeg-installer/ffmpeg`) are compiled there. There is no cross-platform
+binary, by construction.
 
 ---
 
-## Install headless
+## Install
+
+### Linux
 
 ```sh
-tar -xzf od-headless-stable.tar.gz
-cd <extracted-dir>
-./launcher/open-design-headless-stable --headless
+tar -xzf OpenDesign-Headless-linux-x64.tar.gz
+cd OpenDesign-Headless-linux-x64
+./launcher/opendesign-headless-stable
 ```
 
-The launcher prints the web URL and exits; the sidecar supervisor it spawned is
-reparented to init, so the process tree survives. Run it under a supervisor
-(systemd `Restart=always`, or a keep-alive wrapper) — a bare foreground launch
-dies with your shell.
+The launcher prints the web URL and exits 0; the sidecar supervisor it spawned
+is reparented and keeps serving. A plain `Type=simple` systemd unit would
+therefore go inactive while the daemon still runs. Use the keep-alive wrapper
+and unit in [`examples/systemd/`](examples/systemd/):
 
-Minimal systemd unit:
-
-```ini
-[Unit]
-Description=OpenDesign headless
-After=network-online.target
-
-[Service]
-Type=simple
-User=od
-WorkingDirectory=/opt/open-design
-ExecStart=/bin/bash /opt/open-design/bin/start.sh
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
+```sh
+install -Dm755 examples/systemd/start.sh /opt/opendesign-headless/bin/start.sh
+install -Dm644 examples/systemd/opendesign-headless.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now opendesign-headless
 ```
 
-`start.sh` is your keep-alive wrapper around the launcher: wait for the sidecar
-to report ready, then poll it and exit on failure so systemd restarts the whole
-tree.
+The wrapper stays in the foreground, watches the detached tree by the bundle's
+unique path, and exits non-zero when it disappears so systemd restarts it.
 
-### Required nginx workarounds
-
-**The bundle does not work behind a reverse proxy without two nginx-side fixes.**
-Both are proxy-layer only; neither touches the source tree.
-
-```nginx
-location / {
-    include /etc/nginx/snippets/od-headless.conf;   # ← the two fixes
-    proxy_pass http://127.0.0.1:7457;
-    proxy_request_buffering off;
-    proxy_buffering off;
-    proxy_read_timeout 3600s;
-    proxy_send_timeout 3600s;
-}
-```
-
-Grab the snippet from [`examples/nginx/od-headless.conf`](examples/nginx/od-headless.conf).
-
-| Fix | What breaks without it |
-|---|---|
-| `proxy_set_header Origin ""` | Every write returns 403 — cannot create a project or send a message |
-| `Accept-Encoding ""` + `gzip off` + `sub_filter` | Sidebar toggle is dead below 1080px |
-
-Full analysis, evidence, and the upgrade verification checklist:
+Behind nginx, **two proxy-side fixes are mandatory** — strip `Origin` and inject
+the narrow-window rail CSS. Both live in
+[`examples/nginx/od-headless.conf`](examples/nginx/od-headless.conf); analysis
+and a post-upgrade checklist are in
 [`docs/UPSTREAM-LIMITATIONS.md`](docs/UPSTREAM-LIMITATIONS.md).
 
-> These fixes disable the daemon's own origin check. Put authentication in
-> nginx before the proxy — a token or cookie gate, not an open proxy.
-
----
-
-## Install desktop
+### macOS
 
 ```sh
-chmod +x Open.Design-stable.AppImage
-./Open.Design-stable.AppImage
+tar -xzf OpenDesign-Headless-macos-arm64.tar.gz
+cd OpenDesign-Headless-macos-arm64
+xattr -dr com.apple.quarantine .   # only for browser downloads
+./launcher/opendesign-headless-stable
 ```
 
-`chmod +x` is required: artifact transfer does not preserve the executable bit.
+Unsigned (no Developer ID, no notarization). arm64 only; build a separate
+`macos-13` / x64 bundle for Intel Macs (see
+[`docs/PLATFORMS.md`](docs/PLATFORMS.md#adding-an-intel-mac-build)).
 
-> GitHub sanitises spaces in asset names — `Open Design-stable.AppImage`
-> becomes **`Open.Design-stable.AppImage`**.
+### Windows
+
+```powershell
+Expand-Archive .\OpenDesign-Headless-windows-x64.zip -DestinationPath .
+cd OpenDesign-Headless-windows-x64
+.\launcher\opendesign-headless-stable.cmd
+```
+
+Unsigned (no Authenticode). x64 only.
 
 ---
 
-## Which upstream ref gets built
+## What "headless" means here
 
-**With `upstream_ref` empty, only the latest upstream release tag is built.
-The workflow never falls back to `main`.**
+The bundle contains upstream's packaged entry
+(`@open-design/packaged/dist/headless.mjs`), the daemon, the web sidecar and the
+web static export — but no Electron. One process tree serves the UI on an
+ephemeral loopback port; you use it from a browser.
 
-Upstream `main` and release tags diverge — at `v0.27.2`, `main` was 24 commits
-ahead and the tag 13 ahead. A build that silently fell back to `main` produced a
-release labelled `v0.27.2` whose contents were newer than that tag — version and
-content could not be reconciled when debugging.
-
-To build `main`, pass it explicitly:
-
-```sh
-gh workflow run build-linux.yml -f upstream_ref=main
-```
-
-The resulting tag carries a `-main.<sha7>` suffix (e.g. `v0.27.3-main.a1b2c3d`)
-so provenance stays visible.
+What is **not** included: the desktop shell, auto-update payloads, installers,
+menu entries, `od` CLI subcommands (`od media`, `od tools`, ...), and any
+platform signing.
 
 ---
 
-## Triggering a build
+## Build matrix
+
+One workflow, three independent runners (`.github/workflows/build-headless.yml`):
+
+| Platform | Runner | tools-pack target | Archive |
+|---|---|---|---|
+| linux | `ubuntu-latest` | `linux build --to dir` | `.tar.gz` |
+| macos | `macos-14` (arm64) | `mac build --to app` | `.tar.gz` |
+| windows | `windows-latest` (x64) | `win build --to zip` | `.zip` |
+
+All three run with `OD_WEB_OUTPUT_MODE=server` so the packed web payload matches
+`headless.ts`'s hardcoded server output mode. Without it, macOS/Windows default
+to `standalone` and install a prebundled web sidecar the headless entry never
+uses.
+
+Every leg is gated on the same checks: headless entry present, daemon/web
+sidecars present, web `out/index.html` present, bundled Node major 24, no
+Electron in the payload, `next.config` carries the upstream CMS-fingerprint
+fix. After packaging, each leg
+extracts its own archive, starts the launcher, and requires an HTTP 200 from the
+printed URL before the artifact is uploaded.
+
+Triggering:
 
 | How | Command |
 |---|---|
-| Auto (upstream release) | External watcher polls `releases.atom`, POSTs a `repository_dispatch` |
+| Auto (upstream release) | External watcher polls `releases.atom`, POSTs `repository_dispatch` |
 | Auto (fallback) | `schedule`, `cron: 17 */6 * * *` (UTC) |
-| Manual | `gh workflow run build-linux.yml [-f upstream_ref=<ref>] [-f force=true]` |
+| Manual | `gh workflow run build-headless.yml [-f upstream_ref=<ref>] [-f force=true]` |
 
-Duplicate builds of the same version are skipped. `force=true` overrides that —
-use it to repair a damaged release.
-
-> GitHub's own `schedule` is best-effort: runs can be dropped under load, and a
-> public repo's schedule is disabled after 60 days without activity (restoring
-> it requires a commit that changes the cron line). The external watcher is the
-> primary path; `schedule` is the fallback.
+With `upstream_ref` empty only the latest upstream **release tag** is built; the
+workflow never falls back to `main`. To build `main`, pass it explicitly — the
+resulting tag gets a `-main.<sha7>` suffix so provenance stays visible.
 
 ---
 
@@ -138,42 +145,74 @@ use it to repair a damaged release.
 ```
 resolve upstream ref + version
    ↓
-pnpm install (pinned 10.33.2) → build web static export
+pnpm install (pinned 10.33.2) → web static export (apps/web/out)
    ↓
-patch next.config (upstream PR #8538 — CMS fingerprint)
+verify next.config carries the upstream CMS-fingerprint fix (PR #8538)
    ↓
-assemble payload → verify prerequisites → generate launcher → package
+tools-pack <platform> build --portable --to dir|app|zip
    ↓
-smoke-run the launcher (must exit 0)
-   ↓  (headless and desktop both)
+copy web out + bundled node into the payload → verify → launcher + README
+   ↓
+rebuild better-sqlite3 for the Node ABI (macOS/Windows) → load native modules
+   ↓
+archive → smoke-run (HTTP 200 from the discovered web port) → upload
+   ↓
 create/update release, tag pinned to the build commit
 ```
 
-Build-only settings that do not exist in the upstream CI:
+Build-only settings that do not exist in upstream CI:
 
 | Setting | Why |
 |---|---|
-| `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` | Avoids a 404 on the optional CUDA download |
-| pnpm `10.33.2` | The root `engines` field rejects newer pnpm outright |
-| `containerized=false` | `--containerized` is currently broken upstream: `buildDockerArgs` does not pass `CI`, so the container has no TTY and pnpm aborts with `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` |
+| `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` | avoids a 404 on the optional CUDA download |
+| pnpm `10.33.2` | root `engines` rejects newer pnpm outright |
+| `OD_WEB_OUTPUT_MODE=server` | keeps mac/win on the same web payload as Linux |
+| `--portable` | release artifacts must not bake local tools-pack runtime paths |
+| not `--containerized` (linux) | upstream's containerized path is broken: `buildDockerArgs` does not pass `CI`, so pnpm aborts with `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` |
 
-The AppImage is validated before release: ELF magic, `--appimage-extract` succeeds,
-`AppRun` is executable, and the bundled node plus resources are present. A
-truncated or incomplete file fails the build.
+### CMS-fingerprint regression check
+
+`scripts/patch-cms-fingerprint.py` guards the CMS-fingerprint fix tracked by
+upstream PR #8538 in `apps/web/next.config.ts`. In a packaged layout `apps/web`
+lives under `node_modules/@open-design/web`, so the old probe
+(`existsSync(WEB_ROOT/src/...)`) reports "present" and then reads a
+`WORKSPACE_ROOT/apps/web/app/layout.tsx` that does not exist → ENOENT →
+`next.config` fails to load → web sidecar exits 1 → headless never starts.
+
+0.27.3 already ships this fix, but upstream PR #8538 remains open
+(merged=false); the fix reached the tag through other commits, and issue
+#8536 is closed. On that tag the script exits as
+`already patched (upstream merged it)` and changes nothing. It stays in the
+pipeline as an idempotent regression guard only: if the anchor drifts, the
+script aborts the build instead of silently shipping an unpatched config.
+
+### Proxy-side workarounds (Linux only)
+
+Both are nginx-side, not source changes:
+
+- `proxy_set_header Origin ""` — `PACKAGED_CHILD_ENV_ALLOWLIST` does not forward
+  `OD_ALLOWED_ORIGINS`, so every proxied write returns 403.
+- `sub_filter` CSS injection — upstream zeroes the docked rail below 1080px and
+  never builds the overlay fallback (PR #9306 unmerged).
+
+They must be re-verified after every upstream upgrade. See
+`docs/UPSTREAM-LIMITATIONS.md`.
 
 ---
 
 ## Repository layout
 
 ```
-.github/workflows/build-linux.yml   the whole pipeline
-scripts/patch-cms-fingerprint.py    idempotent patch for upstream PR #8538
-scripts/make-launcher.py            launcher generator (symlink-resolving)
-scripts/make-readme.py              bundle README generator
-scripts/smoke-headless.py           post-package smoke run
-examples/nginx/od-headless.conf     the two required proxy fixes
-docs/UPSTREAM-LIMITATIONS.md        why those fixes exist, with evidence
-docs/PROMO-SUPPRESSION.md           marketing surfaces, and why they are untouched
+.github/workflows/build-headless.yml   the whole pipeline
+scripts/build-headless.py              build → stage → verify → archive → smoke
+scripts/patch-cms-fingerprint.py       idempotent regression guard for the CMS-fingerprint fix (PR #8538)
+scripts/make-launcher.py               launcher generator (sh + cmd)
+scripts/make-readme.py                 bundle README generator
+scripts/smoke-headless.py              post-package smoke run
+examples/nginx/od-headless.conf        the two required proxy fixes
+docs/UPSTREAM-LIMITATIONS.md           why those fixes exist, with evidence
+docs/PROMO-SUPPRESSION.md              marketing surfaces, and why they are untouched
+docs/PLATFORMS.md                      per-platform build notes and limitations
 ```
 
 Authentication, fail2ban, nginx injection, and tokens all live on the deployment
@@ -181,19 +220,16 @@ host and are **not** in this repository.
 
 ---
 
-## Upgrading
+## Upgrade
 
-Replace the bundle directory with the new artifact, keep your data directory, and
-re-apply the nginx snippet. If you patched `PACKAGED_CHILD_ENV_ALLOWLIST` instead
-of using the proxy workaround, re-apply that patch — a fresh bundle does not
-carry it.
-
-Verify with the checklist in
-[`docs/UPSTREAM-LIMITATIONS.md`](docs/UPSTREAM-LIMITATIONS.md#verification-checklist-run-after-every-upgrade).
-
----
+Replace the bundle directory with the new artifact, keep the `runtime/`
+directory, and re-apply the nginx snippet on Linux. If you patched
+`PACKAGED_CHILD_ENV_ALLOWLIST` instead of using the proxy workaround, re-apply
+that patch — a fresh bundle does not carry it.
 
 ## Licence
 
-Artifacts contain upstream code; upstream licensing applies. This repository
-holds only the build harness.
+Bundled artifacts contain upstream OpenDesign code, which is licensed under
+Apache-2.0 (see the copied `LICENSE` in this repository). This repository holds
+only the build harness; it carries no upstream trademark and is not an official
+nexu-io release.

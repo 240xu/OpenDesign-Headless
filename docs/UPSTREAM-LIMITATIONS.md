@@ -3,7 +3,9 @@
 The Linux bundle in this repository is built from unmodified upstream source.
 It is, however, unusable behind a reverse proxy without two nginx-side
 workarounds. Both stem from upstream behaviour that cannot be fixed from the
-build side without diverging from the official tree.
+build side without diverging from the official tree. These fixes are scoped to
+Linux reverse-proxy deployments; macOS/Windows bundles normally run
+loopback-only and do not need them.
 
 This document records the evidence, the exact fix, and the trade-offs, so the
 workarounds can be re-verified after every upstream upgrade.
