@@ -163,9 +163,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux / x64：ubuntu-latest 原生构建，产物是 glibc 基线的 tar.gz
+          # Linux / x64：必须用 Ubuntu 22.04 构建。node-pty 的 install script
+          # 会在 runner 上编译原生 addon；ubuntu-latest（24.04）的 GCC/glibc
+          # 会把 pty.node 的 GLIBC 符号拉到 2.42，连 24.04 自己都加载不了。
+          # 22.04 的 glibc 2.35 是当前可用的最低公开 GitHub runner 基线。
           - platform: linux
-            os: ubuntu-latest
+            os: ubuntu-22.04
             arch: x64
             archive: tar.gz
           # macOS / arm64：macos-15 是 Apple Silicon runner。

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -198,6 +199,36 @@ def rebuild_native_for_node(platform: str, app_root: Path, env: dict[str, str], 
     else:
         run([npm, "rebuild", "better-sqlite3", "--no-audit", "--no-fund"], cwd=app_root, env=env)
 
+
+
+def verify_linux_glibc_baseline(platform: str, app_root: Path) -> None:
+    """Fail if the Linux PTY addon needs a newer glibc than Ubuntu 22.04.
+
+    `node-pty` has no Linux prebuild: its install script compiles `pty.node`
+    on the runner. If the runner drifts to Ubuntu 24.04, GCC 15 links it
+    against GLIBC_2.42, which even 24.04 (glibc 2.39) cannot load. The build
+    host can load it, so only a symbol-version check catches this before
+    release.
+    """
+    if platform != "linux":
+        return
+    pty = app_root / "node_modules" / "node-pty" / "build" / "Release" / "pty.node"
+    require(pty, "file", "node-pty Linux addon was not built")
+    try:
+        output = subprocess.check_output(["readelf", "--version-info", str(pty)], text=True, stderr=subprocess.STDOUT)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"cannot inspect {pty}: {error}") from error
+    versions = sorted({(int(major), int(minor)) for major, minor in re.findall(r"GLIBC_(\d+)\.(\d+)", output)})
+    if not versions:
+        raise SystemExit(f"no GLIBC symbol versions found in {pty}")
+    highest = versions[-1]
+    print(f"OK    node-pty GLIBC baseline: {highest[0]}.{highest[1]} ({pty})")
+    if highest > (2, 35):
+        raise SystemExit(
+            f"node-pty requires GLIBC_{highest[0]}.{highest[1]}, above the "
+            "Ubuntu 22.04 baseline GLIBC_2.35. Build Linux on ubuntu-22.04, "
+            "not ubuntu-latest."
+        )
 
 def verify_native_modules(node_path: Path, app_root: Path, env: dict[str, str]) -> None:
     """Load every native module the daemon needs, under the bundled Node."""
@@ -453,6 +484,20 @@ def main() -> None:
     # prove both native modules load with the bundled runtime.
     rebuild_native_for_node(platform, staged_ns / "assembled" / "app", env, workspace)
     verify_native_modules(node_path, staged_ns / "assembled" / "app", env)
+
+    # The upstream web build has no narrow-screen rail overlay. Keep that fix in
+    # the packaging harness rather than rebuilding the whole Next app: the
+    # sidecar's plain HTTP handler can inject the small CSS/JS shim into HTML.
+    run(
+        [
+            sys.executable,
+            str(harness / "scripts" / "patch-web-overlay.py"),
+            str(staged_ns / "assembled" / "app" / "node_modules" / "@open-design" / "web" / "dist" / "sidecar" / "server.js"),
+        ],
+        cwd=workspace,
+    )
+
+    verify_linux_glibc_baseline(platform, staged_ns / "assembled" / "app")
 
     # ---- verification ------------------------------------------------------
     print("--- verify staged bundle ---")

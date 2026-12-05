@@ -24,9 +24,10 @@ import sys
 import tarfile
 import tempfile
 import time
+import uuid
 import zipfile
-from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 FAIL_PATTERNS = [
     r"Cannot find module",
@@ -194,6 +195,73 @@ def cleanup(process: subprocess.Popen[bytes], root: pathlib.Path) -> None:
             pass
 
 
+
+def http_request(url: str, method: str = "GET", payload: dict | None = None,
+                 accept: str = "application/json", timeout: int = 20) -> tuple[int, str]:
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+    request = Request(url, data=data, method=method)
+    request.add_header("Accept", accept)
+    if data is not None:
+        request.add_header("Content-Type", "application/json")
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            return response.status, response.read().decode("utf-8", errors="replace")
+    except HTTPError as error:
+        return error.code, error.read().decode("utf-8", errors="replace")
+    except (URLError, OSError, ValueError) as error:
+        return 0, str(error)
+
+
+def assert_web_overlay(url: str) -> None:
+    status, html = http_request(f"{url}/", accept="text/html")
+    if status != 200:
+        raise SystemExit(f"smoke failed: web root returned HTTP {status}: {html[:1000]}")
+    missing = [
+        marker for marker in ("od-rail-overlay-fix", "od-rail-overlay-opener")
+        if marker not in html
+    ]
+    if missing:
+        raise SystemExit(
+            "smoke failed: narrow-screen rail overlay shim is missing from HTML: "
+            + ", ".join(missing)
+        )
+    print("smoke OK: narrow-screen rail overlay shim is present")
+
+
+def assert_linux_terminal(url: str) -> None:
+    project_id = str(uuid.uuid4())
+    status, body = http_request(
+        f"{url}/api/projects",
+        method="POST",
+        payload={"id": project_id, "name": "headless-smoke-terminal"},
+    )
+    if status != 200:
+        raise SystemExit(f"smoke failed: project create returned HTTP {status}: {body[:1000]}")
+    try:
+        status, body = http_request(
+            f"{url}/api/projects/{project_id}/terminals",
+            method="POST",
+            payload={"cols": 80, "rows": 24},
+        )
+        if status != 200:
+            raise SystemExit(
+                f"smoke failed: terminal create returned HTTP {status}: {body[:2000]}"
+            )
+        try:
+            terminal_id = json.loads(body)["terminal"]["id"]
+        except (KeyError, TypeError, json.JSONDecodeError) as error:
+            raise SystemExit(f"smoke failed: terminal response has no id: {body[:2000]}") from error
+        print(f"smoke OK: terminal spawned ({terminal_id})")
+        http_request(
+            f"{url}/api/projects/{project_id}/terminals/{terminal_id}",
+            method="DELETE",
+        )
+    finally:
+        http_request(f"{url}/api/projects/{project_id}", method="DELETE")
+
+
 def main() -> None:
     if len(sys.argv) != 5:
         raise SystemExit("usage: smoke-headless.py <archive> <platform> <pack> <namespace>")
@@ -267,6 +335,11 @@ def main() -> None:
                         f"smoke failed: no listening web port returned 200 within {BOOT_TIMEOUT_SECONDS}s\n"
                         f"--- pids --- {last_pids}\n--- logs ---\n{logs[-6000:]}"
                     )
+
+                smoke_url = f"http://127.0.0.1:{url_port}"
+                assert_web_overlay(smoke_url)
+                if platform == "linux":
+                    assert_linux_terminal(smoke_url)
             finally:
                 cleanup(process, root)
 

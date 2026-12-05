@@ -1,11 +1,11 @@
-# Upstream limitations and the two proxy-side workarounds
+# Upstream limitations: one proxy-side workaround and one bundle-side shim
 
 The Linux bundle in this repository is built from unmodified upstream source.
-It is, however, unusable behind a reverse proxy without two nginx-side
-workarounds. Both stem from upstream behaviour that cannot be fixed from the
-build side without diverging from the official tree. These fixes are scoped to
-Linux reverse-proxy deployments; macOS/Windows bundles normally run
-loopback-only and do not need them.
+Behind a reverse proxy it needs one nginx-side workaround (`Origin` blanking);
+the narrow-window rail is fixed by a small server-side HTML shim added during
+packaging, not by a source change. These are scoped to Linux reverse-proxy
+deployments; macOS/Windows bundles normally run loopback-only and do not need
+them.
 
 This document records the evidence, the exact fix, and the trade-offs, so the
 workarounds can be re-verified after every upstream upgrade.
@@ -74,12 +74,12 @@ workaround has no such recurring cost.
 
 ---
 
-## Fix 2 — the sidebar toggle does nothing below 1080px
+## Fix 2 — the sidebar toggle does nothing below 1080px (handled in the bundle)
 
 ### Symptom
 
-Narrow the window below 1080px and the top-left sidebar button stops working.
-Its `aria-expanded` flips, but no menu appears, so Projects, Design systems,
+Narrow the window below 1080px and the sidebar button stops working. Its
+`aria-expanded` flips, but no menu appears, so Projects, Design systems,
 Plugins and Settings are unreachable.
 
 ### Cause: upstream zeroes the docked rail and never builds the narrow fallback
@@ -98,21 +98,38 @@ Plugins and Settings are unreachable.
 }
 ```
 
-The docked default is `--entry-rail-width: 236px`
-(`.entry-shell--no-header{--entry-rail-width:236px}`). Below the breakpoint the
-toggle keeps flipping the persisted docked state, which can never render at
-that width.
-
 The upstream comment on `railOpen` describes the intended behaviour — "opens it
 as an overlay that dismisses on selection / backdrop click / Escape" — but that
-overlay was never implemented. The real fix is upstream PR
-**#9306** (`fix(web): open the entry rail as an overlay drawer on narrow
-windows`), which as of 2026-11-26 is still open and not merged into `main` or
-any release tag.
+overlay was never implemented. The real fix is upstream PR **#9306**, still
+unmerged as of 2026-12-06.
 
-### Fix
+### Fix in current bundles: a server-side overlay shim
 
-Re-assert the track width and pointer events below 1080px:
+Rebuilding the Next app just for this CSS is wasteful. `scripts/build-headless.py`
+runs `scripts/patch-web-overlay.py` against the packaged web sidecar, wrapping
+its HTTP handler and injecting one style + one script into HTML responses.
+The shim:
+
+- keeps the rail track at 0 and makes the open rail a fixed overlay at
+  `var(--entry-rail-width, 236px)`, with a dimmed backdrop and the content still
+  full width;
+- closes on backdrop click, `Escape`, or a nav/recent-project selection;
+- adds a floating hamburger when the rail is closed at ≤1080px (the upstream
+  toggle lives inside the now-zero-width rail and is `inert`, so it cannot be
+  clicked);
+- handles Next.js gzip/br HTML itself, so no nginx `sub_filter` and no
+  `Accept-Encoding ""` workaround are needed;
+- is idempotent and only targets `text/html` responses; API/RSC/project pages
+  pass through untouched.
+
+The direct launcher URL works; nginx remains required only for the `Origin`
+fix above (and for auth/TLS).
+
+### Legacy bundles (0.27.3 and earlier)
+
+Those bundles predate the shim. If you cannot upgrade, the old CSS-only nginx
+workaround still restores the rail width (but not the backdrop/JS close
+behaviour):
 
 ```nginx
 proxy_set_header Accept-Encoding "";
@@ -122,26 +139,14 @@ sub_filter_types text/html;
 sub_filter '</head>' '<style id="od-rail-fix">@media (max-width:1080px){.entry-shell--no-header .entry.entry--rail-open{grid-template-columns:var(--entry-rail-width,236px) minmax(0,1fr)!important}.entry--rail-open .entry-nav-rail{pointer-events:auto!important;overflow:visible!important}}</style></head>';
 ```
 
-### The two non-obvious parts
-
-**`Accept-Encoding ""` and `gzip off` are mandatory.** `sub_filter` rewrites
-plain text only. Next.js serves gzipped HTML to any browser that advertises
-gzip, so with compression left on the filter silently matches nothing and the
-patch looks applied in `curl` while being absent in the browser. This failure
-mode was hit once already; the fix is to disable compression for that response.
-
-**`236px`, not `56px`.** `56px` is a value borrowed from a different layout
-system; the upstream rail track here is 236px. `var(--entry-rail-width, 236px)`
-uses the live value when defined and falls back correctly if upstream ever
-removes it.
+`sub_filter` only sees plain text, so disabling compression is mandatory for
+that legacy path. Prefer rebuilding with the current harness.
 
 ### When this becomes unnecessary
 
-Once upstream merges PR #9306, the overlay drawer handles narrow windows itself
-and the injection can be deleted. Re-check `entry-layout.css` for
-`entry--rail-overlay` on each upgrade.
-
----
+Once upstream merges PR #9306, check `entry-layout.css` for
+`entry--rail-overlay` and drop the shim on the next upgrade. The build smoke test
+asserts the shim is present, so a silent regression fails CI.
 
 ## Verification checklist (run after every upgrade)
 
@@ -151,17 +156,22 @@ curl -sS -X POST -H 'Content-Type: application/json' \
   -d '{"id":"probe","name":"probe"}' http://127.0.0.1:7457/api/projects
 # expect 200 with a project object
 
-# 2. Rail fix reaches the browser, not just curl
-curl -sS -H 'Accept-Encoding: gzip, deflate, br' https://<host>/ | grep -c 'od-rail-fix'
+# 2. Overlay shim reaches the browser, including compressed HTML
+curl -sS --compressed -H 'Accept-Encoding: gzip, deflate, br' https://<host>/ | grep -c 'od-rail-overlay-fix'
 # expect 1
 
-# 3. Upstream has not shipped its own narrow-window fix
-#    (if it has, drop Fix 2 — see "When this becomes unnecessary")
+# 3. PTY can actually spawn on the deployed host (not just build-host ldd)
+curl -sS -X POST -H 'Content-Type: application/json' -d '{"cols":80,"rows":24}' \
+  https://<host>/api/projects/<project-id>/terminals
+# expect 200 with terminal.id, not 500 TERMINAL_SPAWN_FAILED
+
+# 4. Upstream has not shipped its own narrow-window fix
+#    (if it has, drop the shim — see "When this becomes unnecessary")
 grep -c 'entry--rail-overlay' \
   out/linux/namespaces/*/assembled/app/node_modules/@open-design/web/out/_next/static/chunks/*.css
 # expect 0
 
-# 4. Both fixes survive a config reload
+# 5. Fix survives a config reload
 nginx -t && systemctl reload nginx
 ```
 

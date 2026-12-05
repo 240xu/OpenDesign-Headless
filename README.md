@@ -62,8 +62,9 @@ systemctl daemon-reload && systemctl enable --now opendesign-headless
 The wrapper stays in the foreground, watches the detached tree by the bundle's
 unique path, and exits non-zero when it disappears so systemd restarts it.
 
-Behind nginx, **two proxy-side fixes are mandatory** — strip `Origin` and inject
-the narrow-window rail CSS. Both live in
+Behind nginx, **stripping `Origin` is mandatory** for writes. The narrow-window
+rail overlay is built into current bundles (server-side HTML shim), so no nginx
+`sub_filter` is needed. See
 [`examples/nginx/od-headless.conf`](examples/nginx/od-headless.conf); analysis
 and a post-upgrade checklist are in
 [`docs/UPSTREAM-LIMITATIONS.md`](docs/UPSTREAM-LIMITATIONS.md).
@@ -112,7 +113,7 @@ One workflow, four independent runners (`.github/workflows/build-headless.yml`):
 
 | Platform | Runner | tools-pack target | Archive |
 |---|---|---|---|
-| linux | `ubuntu-latest` | `linux build --to dir` | `.tar.gz` |
+| linux | `ubuntu-22.04` | `linux build --to dir` | `.tar.gz` |
 | macos arm64 | `macos-15` | `mac build --to app` | `.tar.gz` |
 | macos x64 | `macos-15-intel` | `mac build --to app` | `.tar.gz` |
 | windows | `windows-latest` (x64) | `win build --to zip` | `.zip` |
@@ -189,16 +190,15 @@ lives under `node_modules/@open-design/web`, so the old probe
 pipeline as an idempotent regression guard only: if the anchor drifts, the
 script aborts the build instead of silently shipping an unpatched config.
 
-### Proxy-side workarounds (Linux only)
+### Deployment workarounds (Linux only)
 
-Both are nginx-side, not source changes:
+- `proxy_set_header Origin ""` — nginx-side; `PACKAGED_CHILD_ENV_ALLOWLIST`
+  does not forward `OD_ALLOWED_ORIGINS`, so every proxied write returns 403.
+- Narrow-window rail overlay — bundle-side, not nginx: `scripts/patch-web-overlay.py`
+  injects the overlay drawer into HTML responses, so the upstream ≤1080px CSS
+  defect no longer needs `sub_filter`.
 
-- `proxy_set_header Origin ""` — `PACKAGED_CHILD_ENV_ALLOWLIST` does not forward
-  `OD_ALLOWED_ORIGINS`, so every proxied write returns 403.
-- `sub_filter` CSS injection — upstream zeroes the docked rail below 1080px and
-  never builds the overlay fallback (PR #9306 unmerged).
-
-They must be re-verified after every upstream upgrade. See
+Both must be re-verified after every upstream upgrade. See
 `docs/UPSTREAM-LIMITATIONS.md`.
 
 ---
@@ -212,8 +212,9 @@ scripts/patch-cms-fingerprint.py       idempotent regression guard for the CMS-f
 scripts/make-launcher.py               launcher generator (sh + cmd)
 scripts/make-readme.py                 bundle README generator
 scripts/smoke-headless.py              post-package smoke run
-examples/nginx/od-headless.conf        the two required proxy fixes
-docs/UPSTREAM-LIMITATIONS.md           why those fixes exist, with evidence
+scripts/patch-web-overlay.py           narrow-window rail shim injected into the web sidecar
+examples/nginx/od-headless.conf        the required Origin workaround
+docs/UPSTREAM-LIMITATIONS.md           why the workarounds exist, with evidence
 docs/PROMO-SUPPRESSION.md              marketing surfaces, and why they are untouched
 docs/PLATFORMS.md                      per-platform build notes and limitations
 ```

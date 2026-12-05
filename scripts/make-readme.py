@@ -87,15 +87,15 @@ def platform_notes(platform: str, arch: str) -> str:
   sidecar supervisor may stay alive (see Stop)."""
     return """## Linux notes
 
-- Built on `ubuntu-latest` (Ubuntu 24.04). The bundle is linked against that
-  runner's glibc, so very old distros (Ubuntu 22.04, Debian 12) may refuse to
-  start it. Rebuild on an older image if you need a lower glibc baseline.
+- Built on `ubuntu-22.04` (glibc 2.35). Ubuntu 22.04+ and Debian 12+ are
+  supported. Ubuntu 20.04 (glibc 2.31) is below the PTY baseline. Do not build
+  Linux on `ubuntu-latest`/24.04: GCC 15 produces a `pty.node` that requires
+  `GLIBC_2.42`, which even Ubuntu 24.04 cannot load.
 - The bundle does not need Electron, FUSE, or a display server. It is intended
   for SSH/WSL2/headless servers.
-- Behind nginx, two proxy-side fixes are mandatory: blank `Origin` and the
-  narrow-window rail injection. See `docs/nginx/od-headless.conf` and
-  `docs/UPSTREAM-LIMITATIONS.md`. Without them every write returns 403 and the
-  sidebar toggle is dead below 1080px."""
+- Behind nginx, blanking `Origin` is mandatory for writes. The narrow-window
+  rail overlay is built into the bundle (injected by the web sidecar), so no
+  `sub_filter` is needed. See `docs/nginx/od-headless.conf`."""
 
 
 def main() -> None:

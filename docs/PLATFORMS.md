@@ -56,16 +56,15 @@ Not included: Electron, installers, auto-update payloads, menu/desktop entries,
 
 ## Linux
 
-- Runner: `ubuntu-latest` (Ubuntu 24.04 at the time of writing). The artifact
-  links against that image's glibc. Ubuntu 22.04 / Debian 12 may refuse to run
-  it. Upstream's own release lane uses `--containerized` (Ubuntu 18.04 /
-  glibc 2.27) for a wider baseline, but that path is currently broken upstream
-  (`buildDockerArgs` does not pass `CI`; pnpm exits with
-  `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY`). If you need an older baseline,
-  run the build inside an older container yourself and point `tools-pack` at it.
+- Runner: `ubuntu-22.04` (glibc 2.35). The artifact links against that image's
+  glibc and its GCC-compiled `node-pty` addon. Ubuntu 22.04+ and Debian 12+
+  work; Ubuntu 20.04 (glibc 2.31) is below the PTY baseline and is not
+  supported. Do **not** build Linux on `ubuntu-latest`/24.04: its GCC 15 links
+  `pty.node` against `GLIBC_2.42`, which even Ubuntu 24.04 cannot load.
 - No display, FUSE or Electron required. Works over SSH and in WSL2.
-- Reverse proxy: the two nginx fixes are mandatory. Without them every write
-  returns 403 and the sidebar toggle dies below 1080px. See
+- Reverse proxy: blanking `Origin` is mandatory for writes. Narrow-window rail
+  overlay is built into current bundles (injected by the web sidecar), so no
+  `sub_filter` is needed. See
   [`examples/nginx/od-headless.conf`](../../examples/nginx/od-headless.conf)
   (inside a shipped bundle the same snippet is copied to `docs/nginx/`).
 - The web sidecar binds an ephemeral loopback port. Put nginx in front and
