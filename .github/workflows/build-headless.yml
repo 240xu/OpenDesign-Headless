@@ -1,0 +1,401 @@
+name: Build OpenDesign Headless (linux / macos / windows)
+
+# 每个上游版本产出三份 headless 包（daemon + web，无 Electron）：
+#   OpenDesign-Headless-linux-x64.tar.gz
+#   OpenDesign-Headless-macos-arm64.tar.gz
+#   OpenDesign-Headless-windows-x64.zip
+#
+# 三份产物必须分开构建：随包的 node 二进制来自构建机的 process.execPath，
+# better-sqlite3 / node-pty / @ffmpeg-installer 等原生模块也在构建机现场编译。
+# 没有任何一份产物可以跨平台运行。
+#
+# 触发：
+#   - workflow_dispatch（手动，主用）
+#   - schedule（每 6 小时兜底；仓库 60 天无活动会被 GitHub 静默禁用）
+#   - repository_dispatch（外部轮询器投递 upstream-release）
+#
+# GitHub webhook 是仓库作用域的，不能跨仓库投递上游 release 事件，
+# 所以「上游更新即构建」必须靠外部定时器轮询后调 dispatch API。
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "上游 ref（分支/tag/commit），留空=取最新 release tag"
+        required: false
+        default: ""
+      namespace:
+        description: "namespace（产物目录名 + launcher stamp）"
+        required: false
+        default: stable
+      force:
+        description: "忽略「已有同版本 release」强制重建（修复已损坏的 release 用）"
+        type: boolean
+        required: false
+        default: false
+  schedule:
+    - cron: "17 */6 * * *"
+  repository_dispatch:
+    types: [upstream-release]
+
+concurrency:
+  # 固定分组：不按 ref、也不按 event_name。schedule / repository_dispatch 的
+  # github.ref 都是 refs/heads/main，而从分支 workflow_dispatch 会落到另一个组，
+  # 那样两个 run 会并行构建同一版本、抢同一个 release tag。
+  group: opendesign-headless-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: nexu-io/open-design
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+  CI: "true"
+
+jobs:
+  resolve:
+    name: Resolve upstream
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.pick.outputs.ref }}
+      version: ${{ steps.pick.outputs.version }}
+      tag: ${{ steps.pick.outputs.tag }}
+      should_build: ${{ steps.pick.outputs.should_build }}
+      ns: ${{ steps.pick.outputs.ns }}
+    steps:
+      - name: Pick ref and decide
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.upstream_ref }}
+          INPUT_NS: ${{ inputs.namespace }}
+          INPUT_FORCE: ${{ inputs.force }}
+          EVENT: ${{ github.event_name }}
+          PAYLOAD_TAG: ${{ github.event.client_payload.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # ── 1. 定 ref ────────────────────────────────────────────────
+          # gh api --jq 在 404 时会把错误 JSON 打到 stdout，`|| echo ""` 救不了。
+          # 必须显式判空 + 判非 JSON。
+          #
+          # 默认只构建正式 release tag，绝不回退 main：
+          # main 与 tag 会 diverged（v0.27.2 时 main 领先 24 / tag 领先 13），
+          # 回退 main 会让「版本号写着 0.27.2、内容却是 main 的后续代码」，
+          # 排障时无法判断实际跑的是什么。要用 main 必须显式传 upstream_ref=main。
+          ref="${INPUT_REF:-${PAYLOAD_TAG:-}}"
+          if [ -z "$ref" ]; then
+            cand=$(gh api "repos/$UPSTREAM/releases/latest" --jq '.tag_name' 2>/dev/null || true)
+            case "$cand" in
+              ""|*'{'*|*'}') cand="" ;;
+            esac
+            if [ -z "$cand" ]; then
+              echo "::error::cannot resolve upstream latest release tag (no fallback to main)"
+              exit 1
+            fi
+            ref="$cand"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+          # ── 2. 定 version ────────────────────────────────────────────
+          # 上游 root package.json 的 version 不跟随 tag（v0.27.2 时 root 仍是
+          # 0.25.1）。只有 apps/packaged/package.json 与 tag 严格一致，
+          # 所以优先从 tag 提取，取不到再读 packaged。
+          ver=""
+          if printf '%s' "$ref" | grep -qE '^open-design-v[0-9]+\.[0-9]+\.[0-9]+'; then
+            ver=$(printf '%s' "$ref" | sed -E 's/^open-design-v//')
+          fi
+          if [ -z "$ver" ]; then
+            ver=$(gh api "repos/$UPSTREAM/contents/apps/packaged/package.json?ref=$ref" \
+                  -H "Accept: application/vnd.github.raw" 2>/dev/null \
+                  | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])' 2>/dev/null || true)
+            case "$ver" in ""|*'{'*) ver="" ;; esac
+          fi
+          if [ -z "$ver" ]; then
+            echo "::error::cannot resolve upstream version (ref=$ref)"
+            exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+          # tag 形态：纯 tag ref → v<ver>；其它（main/分支/commit）→ v<ver>-main.<sha7>
+          tag=""
+          if [ "$ref" = "open-design-v$ver" ]; then tag="v$ver"; fi
+          if [ -z "$tag" ]; then
+            sha7=$(gh api "repos/$UPSTREAM/commits/$ref" --jq '.sha' 2>/dev/null | cut -c1-7 || true)
+            case "$sha7" in ""|*'{'*) sha7="unknown" ;; esac
+            tag="v${ver}-main.${sha7}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+          ns="${INPUT_NS:-stable}"
+          echo "ns=$ns" >> "$GITHUB_OUTPUT"
+
+          # ── 3. 精确 tag 判重 ─────────────────────────────────────────
+          # 先把列表落变量再 grep，避免 pipefail + SIGPIPE 把「有」误判成「无」。
+          # 只有手动触发且 force=true 才跳过判重（修复损坏 release 用）。
+          want="$tag"
+          legacy="v${ver}-${ns}"
+          tags=$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' 2>/dev/null || true)
+          hit=0
+          printf '%s\n' "$tags" | grep -Fxq "$want"   && hit=1 || true
+          printf '%s\n' "$tags" | grep -Fxq "$legacy" && hit=1 || true
+          if [ "${INPUT_FORCE:-false}" = "true" ]; then
+            echo "force=true，忽略已有 release，强制构建"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          elif [ "$hit" = "1" ]; then
+            echo "已有 release $want（或旧格式 $legacy），跳过"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "无 release $want，开始构建"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build ${{ matrix.platform }} headless (${{ matrix.arch }})
+    needs: resolve
+    if: needs.resolve.outputs.should_build == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      # 三平台互相独立：一个失败不取消其余两个，方便一次看清所有平台的问题。
+      fail-fast: false
+      matrix:
+        include:
+          # Linux / x64：ubuntu-latest 原生构建，产物是 glibc 基线的 tar.gz
+          - platform: linux
+            os: ubuntu-latest
+            arch: x64
+            archive: tar.gz
+          # macOS / arm64：macos-14 是 Apple Silicon runner。
+          # 需要 Intel 版时加一条 macos-13 / x64 即可，其它字段照抄。
+          - platform: macos
+            os: macos-14
+            arch: arm64
+            archive: tar.gz
+          # Windows / x64：node.exe 从 runner 的 process.execPath 拷入，
+          # 原生模块在 runner 上编译，所以必须跑在 windows-latest。
+          - platform: windows
+            os: windows-latest
+            arch: x64
+            archive: zip
+    steps:
+      - name: Checkout upstream
+        uses: actions/checkout@v4
+        with:
+          repository: nexu-io/open-design
+          ref: ${{ needs.resolve.outputs.ref }}
+          fetch-depth: 1
+
+      - name: Checkout build harness
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          # 固定到触发本次 run 的 commit —— 否则重跑旧 workflow 会拿到
+          # 新版 scripts/，workflow 与脚本混版本。
+          ref: ${{ github.sha }}
+          path: .ci
+          fetch-depth: 1
+
+      - name: Setup pnpm 10.33.2
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          # 三个平台各装一遍依赖，按 lockfile 命中 pnpm store
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        shell: bash
+        run: pnpm install --frozen-lockfile
+
+      # 先做静态导出，得到 apps/web/out。tools-pack 的 workspace build 会
+      # 用 OD_WEB_OUTPUT_MODE=server 重建 .next，但不会生成 out/。
+      - name: Build web static export
+        shell: bash
+        run: pnpm --filter @open-design/web build
+
+      # Guard only: on 0.27.3 the CMS fingerprint fix already ships upstream
+      # (issue #8536 closed; PR #8538 is still open). The script no-ops when
+      # the fix is present and only patches older tags that lack it.
+      - name: Verify web next.config carries the CMS fingerprint fix (guard only)
+        shell: bash
+        run: |
+          PY=python3
+          if [ "$RUNNER_OS" = "Windows" ]; then PY=python; fi
+          "$PY" .ci/scripts/patch-cms-fingerprint.py
+
+      - name: Build, stage, verify, package, smoke
+        shell: bash
+        env:
+          NS: ${{ needs.resolve.outputs.ns }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          PY=python3
+          if [ "$RUNNER_OS" = "Windows" ]; then PY=python; fi
+          "$PY" .ci/scripts/build-headless.py \
+            --platform "$PLATFORM" \
+            --arch "$ARCH" \
+            --archive "$ARCHIVE" \
+            --namespace "$NS" \
+            --version "$VERSION" \
+            --out "$RUNNER_TEMP/od-out" \
+            --dist dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: headless-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/OpenDesign-Headless-${{ matrix.platform }}-${{ matrix.arch }}.${{ matrix.archive }}
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [resolve, build]
+    # 三个平台必须全部成功才发 release：缺任何一个都不是可用的三平台产物。
+    if: |
+      !cancelled() &&
+      needs.resolve.outputs.should_build == 'true' &&
+      needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List
+        run: ls -lh dist/
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          shopt -s nullglob
+          files=(./*.tar.gz ./*.zip)
+          [ "${#files[@]}" -ge 1 ] || { echo "no release assets in dist"; exit 1; }
+          sha256sum "${files[@]}" > SHA256SUMS
+          cat SHA256SUMS
+
+      # --clobber 只覆盖同名资产，不会删除旧名字。force 重建时历史残留
+      # （如 od-headless-stable.tar.gz、Open.Design-stable.AppImage）必须清掉，
+      # 否则 release 上会同时挂着废弃产物。本步骤只保留本次 dist 实际产出的文件。
+      - name: Prune stale release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # 白名单 = dist 目录里本次实际产物文件名（归档 + SHA256SUMS），
+          # 不硬编码资产名，避免将来改产物名时误删正确资产。
+          mapfile -t KEEP < <(cd dist && find . -maxdepth 1 -type f -printf '%f\n' | sort)
+          if [ "${#KEEP[@]}" -eq 0 ]; then
+            echo "::error::dist/ is empty; refusing to prune release assets (whitelist empty)"
+            exit 1
+          fi
+
+          echo "== assets to keep (this build) =="
+          printf '  %s\n' "${KEEP[@]}"
+
+          # 容忍 release 不存在（404）或资产列表为空：直接跳过，不算失败。
+          existing="$(gh api "repos/$REPO/releases/tags/$TAG" --jq '.assets[].name' 2>/dev/null || true)"
+          if [ -z "$existing" ]; then
+            echo "no existing release '$TAG' (or it has no assets); nothing to prune"
+            exit 0
+          fi
+
+          mapfile -t OLD < <(printf '%s\n' "$existing" | sed '/^$/d' | sort)
+          DELETE=()
+          KEEP_OLD=()
+          for name in "${OLD[@]}"; do
+            if printf '%s\n' "${KEEP[@]}" | grep -Fxq -- "$name"; then
+              KEEP_OLD+=("$name")
+            else
+              DELETE+=("$name")
+            fi
+          done
+
+          echo "== existing assets kept =="
+          if [ "${#KEEP_OLD[@]}" -eq 0 ]; then
+            echo "  <none>"
+          else
+            printf '  %s\n' "${KEEP_OLD[@]}"
+          fi
+
+          echo "== stale assets to delete =="
+          if [ "${#DELETE[@]}" -eq 0 ]; then
+            echo "  <none>"
+          else
+            printf '  %s\n' "${DELETE[@]}"
+            for name in "${DELETE[@]}"; do
+              # 不同 gh 版本确认参数是 --yes 或 -y；先试 --yes，失败再回退 -y。
+              if ! gh release delete-asset "$TAG" "$name" --repo "$REPO" --yes; then
+                echo "--yes rejected for $name; retrying with -y"
+                gh release delete-asset "$TAG" "$name" --repo "$REPO" -y
+              fi
+            done
+          fi
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # tag 必须能溯源：只有上游 ref 是 `open-design-v<ver>` 这种纯 tag 形态
+          # 才用 `v<ver>`；否则（main / 分支 / commit）加 `-main.<sha7>` 后缀。
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          REF: ${{ needs.resolve.outputs.ref }}
+          NS: ${{ needs.resolve.outputs.ns }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          notes=$(cat <<MD
+          OpenDesign Headless for upstream \`$REF\` (version $VERSION).
+
+          Build harness commit: \`$GITHUB_SHA\`
+          Built at: \`$(date -u '+%Y-%m-%dT%H:%M:%SZ')\`
+
+          | asset | platform | runtime |
+          |---|---|---|
+          | \`OpenDesign-Headless-linux-x64.tar.gz\` | Linux x64 | daemon + web, **no Electron** |
+          | \`OpenDesign-Headless-macos-arm64.tar.gz\` | macOS arm64 | daemon + web, **no Electron** |
+          | \`OpenDesign-Headless-windows-x64.zip\` | Windows x64 | daemon + web, **no Electron** |
+
+          Built with pnpm 10.33.2 / Node 24 on GitHub-hosted runners,
+          with \`ONNXRUNTIME_NODE_INSTALL_CUDA=skip\`, \`OD_WEB_OUTPUT_MODE=server\`
+          and the CMS-fingerprint fix verified present (guard passed; upstream
+          0.27.3 already ships it, issue #8536 closed).
+
+          > macOS and Windows artifacts are **unsigned** (no Apple Developer ID,
+          > no Authenticode). Expect Gatekeeper / SmartScreen prompts.
+          > Each bundle is platform-locked: the bundled node binary and native
+          > modules are produced on that platform's runner and cannot be reused
+          > on another OS.
+          MD
+          )
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            # --clobber 只替换同名资产，不碰 title/notes；重跑同版本时显式 edit 一次。
+            gh release edit "$TAG" --repo "$REPO" \
+              --title "OpenDesign Headless $VERSION" --notes "$notes"
+            gh release upload "$TAG" dist/* --repo "$REPO" --clobber
+            # 不移动已有 tag：tag 必须始终对应当初创建它的那个 harness commit。
+            echo "updated existing release $TAG (assets clobbered, tag left at its original commit)"
+          else
+            gh release create "$TAG" dist/* --repo "$REPO" \
+              --target "$GITHUB_SHA" \
+              --title "OpenDesign Headless $VERSION" --notes "$notes"
+            echo "created release $TAG (target=$GITHUB_SHA)"
+          fi
