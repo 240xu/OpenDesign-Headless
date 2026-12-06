@@ -293,10 +293,41 @@ def assert_headless_terminal(url: str) -> None:
             time.sleep(0.25)
 
         print(f"smoke OK: terminal stayed running ({terminal_id})")
-        http_request(
+        status, body = http_request(
             f"{url}/api/projects/{project_id}/terminals/{terminal_id}",
             method="DELETE",
         )
+        if status != 200:
+            raise SystemExit(
+                f"smoke failed: terminal delete returned HTTP {status}: {body[:2000]}"
+            )
+
+        # The route kills the PTY. An interactive bash ignores SIGTERM, so the
+        # observable proof is the list transitioning out of running to an
+        # exited record. This is the regression gate for the SIGKILL patch.
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            status, body = http_request(f"{url}/api/projects/{project_id}/terminals")
+            if status != 200:
+                raise SystemExit(
+                    f"smoke failed: terminal list after delete returned HTTP {status}"
+                )
+            try:
+                terminals = json.loads(body).get("terminals", [])
+            except json.JSONDecodeError as error:
+                raise SystemExit(
+                    f"smoke failed: terminal list after delete is not JSON: {body[:2000]}"
+                ) from error
+            deleted = next((item for item in terminals if item.get("id") == terminal_id), None)
+            if deleted and deleted.get("status") != "running" and deleted.get("exitCode") is not None:
+                break
+            time.sleep(0.25)
+        else:
+            raise SystemExit(
+                "smoke failed: terminal remained running after delete "
+                f"(last={deleted!r})"
+            )
+        print(f"smoke OK: terminal stopped after delete ({deleted.get('signal') or deleted.get('exitCode')})")
     finally:
         http_request(f"{url}/api/projects/{project_id}", method="DELETE")
 
