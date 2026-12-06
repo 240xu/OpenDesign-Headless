@@ -138,7 +138,7 @@ function withRailOverlay(handler) {
             // Content-Length via setHeader (not in the writeHead argument), so
             // remove it from the response too; otherwise Node truncates the
             // uncompressed HTML at the old byte count.
-            this.removeHeader("content-length");
+            try { this.removeHeader("content-length"); } catch {}
             sentHeaders = { ...this.getHeaders(), ...(extra || {}) };
             return statusMessage === undefined
                 ? writeHead.call(this, statusCode, extra)
@@ -195,6 +195,9 @@ function withRailOverlay(handler) {
                     else if (contentEncoding.includes("deflate")) body = deflateSync(raw);
                     else body = raw;
                 }
+            }
+            if (contentType.includes("text/html")) {
+                try { this.removeHeader("content-length"); } catch {}
             }
             write.call(this, body);
             return end.call(this, undefined, undefined, callback);
