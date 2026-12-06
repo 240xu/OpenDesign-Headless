@@ -145,8 +145,9 @@ missing:
 After archiving, `scripts/smoke-headless.py` extracts the archive, starts the
 launcher, waits for a loopback URL, and requires HTTP 200 from it. It also
 creates a project and a terminal, waits three seconds, and fails if the shell
-has already exited. A leg that cannot serve the UI or keep a terminal alive
-never uploads an artifact.
+has already exited. It then deletes the terminal and requires the record to
+leave `running` with an exit status, proving the SIGKILL path. A leg that
+cannot serve the UI or manage a terminal never uploads an artifact.
 
 ## Known limitations
 

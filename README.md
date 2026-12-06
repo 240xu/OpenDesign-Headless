@@ -184,7 +184,7 @@ ensure node-pty addon (prebuild or compile) and rebuild better-sqlite3 (macOS/Wi
    ↓
 load native modules → archive with normalized metadata
    ↓
-smoke-run (HTTP 200 + terminal stays running) → upload
+smoke-run (HTTP 200 + terminal stays running + stops after delete) → upload
    ↓
 create/update release, tag pinned to the build commit
 ```
