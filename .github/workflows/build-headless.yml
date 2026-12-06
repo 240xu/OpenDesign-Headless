@@ -218,7 +218,7 @@ jobs:
       - name: Setup Node 24
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 24.22.3
           # 四个平台各装一遍依赖，按 lockfile 命中 pnpm store
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
@@ -227,27 +227,27 @@ jobs:
         shell: bash
         run: pnpm install --frozen-lockfile
 
+      # Apply source-level build patches before the web export so both the
+      # Next static export and the tools-pack daemon build see the same tree.
+      - name: Prepare upstream patches
+        shell: bash
+        run: |
+          PY=python3
+          if [ "$RUNNER_OS" = "Windows" ]; then PY=python; fi
+          "$PY" .ci/scripts/prepare-upstream.py
+
       # 先做静态导出，得到 apps/web/out。tools-pack 的 workspace build 会
       # 用 OD_WEB_OUTPUT_MODE=server 重建 .next，但不会生成 out/。
       - name: Build web static export
         shell: bash
         run: pnpm --filter @open-design/web build
 
-      # Guard only: on 0.27.3 the CMS fingerprint fix already ships upstream
-      # (issue #8536 closed; PR #8538 is still open). The script no-ops when
-      # the fix is present and only patches older tags that lack it.
-      - name: Verify web next.config carries the CMS fingerprint fix (guard only)
-        shell: bash
-        run: |
-          PY=python3
-          if [ "$RUNNER_OS" = "Windows" ]; then PY=python; fi
-          "$PY" .ci/scripts/patch-cms-fingerprint.py
-
       - name: Build, stage, verify, package, smoke
         shell: bash
         env:
           NS: ${{ needs.resolve.outputs.ns }}
           VERSION: ${{ needs.resolve.outputs.version }}
+          UPSTREAM_REF: ${{ needs.resolve.outputs.ref }}
           PLATFORM: ${{ matrix.platform }}
           ARCH: ${{ matrix.arch }}
           ARCHIVE: ${{ matrix.archive }}
@@ -260,6 +260,7 @@ jobs:
             --archive "$ARCHIVE" \
             --namespace "$NS" \
             --version "$VERSION" \
+            --upstream-ref "$UPSTREAM_REF" \
             --out "$RUNNER_TEMP/od-out" \
             --dist dist
 
@@ -295,9 +296,22 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
+          expected=(
+            OpenDesign-Headless-linux-x64.tar.gz
+            OpenDesign-Headless-macos-arm64.tar.gz
+            OpenDesign-Headless-macos-x64.tar.gz
+            OpenDesign-Headless-windows-x64.zip
+          )
+          for name in "${expected[@]}"; do
+            [ -f "$name" ] || { echo "::error::missing release asset: $name"; exit 1; }
+          done
           shopt -s nullglob
           files=(./*.tar.gz ./*.zip)
-          [ "${#files[@]}" -ge 1 ] || { echo "no release assets in dist"; exit 1; }
+          [ "${#files[@]}" -eq "${#expected[@]}" ] || {
+            echo "::error::expected ${#expected[@]} archives, found ${#files[@]}"
+            printf '  %s\n' "${files[@]}"
+            exit 1
+          }
           sha256sum "${files[@]}" > SHA256SUMS
           cat SHA256SUMS
 
@@ -431,7 +445,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 24.22.3
 
       - name: Set wrapper version from the upstream release
         env:

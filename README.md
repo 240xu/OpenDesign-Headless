@@ -3,9 +3,10 @@
 Prebuilt **headless** artifacts for [nexu-io/open-design](https://github.com/nexu-io/open-design):
 daemon + web, **no Electron**, on Linux, macOS and Windows. This is an
 unofficial, third-party build harness — it is not published by or affiliated
-with nexu-io. Bundles are built from **unmodified upstream source**; the only local source
-step is an idempotent regression guard for the CMS-fingerprint fix. 0.27.3
-already ships this fix; upstream PR #8538 remains open.
+with nexu-io. Bundles are built from upstream source with two small, auditable
+build-time patches: an idempotent CMS-fingerprint guard and terminal-route
+fixes. There is no full fork; every patch fails the build if its upstream anchor
+moves. 0.27.3 already ships the CMS fix; upstream PR #8538 remains open.
 
 Upstream publishes no Linux desktop artifact: the 0.27.3 release ships only
 `mac-arm64.dmg`, `mac-x64.dmg` and `win-x64-setup.exe`, the stable release
@@ -123,6 +124,20 @@ All four run with `OD_WEB_OUTPUT_MODE=server` so the packed web payload matches
 to `standalone` and install a prebundled web sidecar the headless entry never
 uses.
 
+### Native packaging boundary
+
+Linux uses upstream's own `tools-pack linux build --to dir --portable` output and
+the real `@open-design/packaged/dist/headless.mjs` entry. Upstream's official
+`linux install --headless` writes a host-local launcher under `~/.local/bin` and
+assumes the assembled tree stays at that path; a relocatable release archive
+therefore ships a generated launcher with the same environment contract
+(`OD_PACKAGED_NAMESPACE`, `OD_DATA_DIR`, `OD_RESOURCE_ROOT`) instead of invoking
+`install` on the user's machine.
+
+macOS and Windows have no official headless lifecycle. Their bundles invoke the
+same packaged `headless.mjs` directly, with the platform's bundled Node and
+native modules; CI smoke is the compatibility gate.
+
 Every leg is gated on the same checks: headless entry present, daemon/web
 sidecars present, web `out/index.html` present, bundled Node major 24, no
 Electron in the payload, `next.config` carries the upstream CMS-fingerprint
@@ -155,17 +170,21 @@ resulting tag gets a `-main.<sha7>` suffix so provenance stays visible.
 ```
 resolve upstream ref + version
    ↓
-pnpm install (pinned 10.33.2) → web static export (apps/web/out)
+pnpm install (pinned 10.33.2)
    ↓
-verify next.config carries the upstream CMS-fingerprint fix (PR #8538)
+prepare-upstream.py: CMS guard + terminal-route patches
+   ↓
+web static export (apps/web/out)
    ↓
 tools-pack <platform> build --portable --to dir|app|zip
    ↓
-copy web out + bundled node into the payload → verify → launcher + README
+copy web out + bundled node into the payload → verify → launcher + README + manifest
    ↓
-rebuild better-sqlite3 for the Node ABI (macOS/Windows) → load native modules
+ensure node-pty addon (prebuild or compile) and rebuild better-sqlite3 (macOS/Windows)
    ↓
-archive → smoke-run (HTTP 200 from the discovered web port) → upload
+load native modules → archive with normalized metadata
+   ↓
+smoke-run (HTTP 200 + terminal stays running) → upload
    ↓
 create/update release, tag pinned to the build commit
 ```
@@ -196,6 +215,17 @@ lives under `node_modules/@open-design/web`, so the old probe
 pipeline as an idempotent regression guard only: if the anchor drifts, the
 script aborts the build instead of silently shipping an unpatched config.
 
+### Terminal route build patch
+
+A project row can exist before its managed directory has been materialised.
+Opening a terminal in that window used to return HTTP 200, then the shell
+exited with code 1 because `chdir(cwd)` failed. The same route also sent only
+SIGTERM on DELETE, which an interactive bash ignores. `scripts/patch-terminal.py`
+adds an `ensureProject(...)` call before spawn and uses SIGKILL for the explicit
+terminal lifecycle operation. It is applied before `tools-pack` compiles the
+daemon; the smoke test now waits three seconds and fails if the terminal exits
+instead of only checking the create response.
+
 ### Deployment workarounds (Linux only)
 
 - `proxy_set_header Origin ""` — nginx-side; `PACKAGED_CHILD_ENV_ALLOWLIST`
@@ -214,10 +244,12 @@ Both must be re-verified after every upstream upgrade. See
 ```
 .github/workflows/build-headless.yml   the whole pipeline
 scripts/build-headless.py              build → stage → verify → archive → smoke
+scripts/prepare-upstream.py            apply all source patches before the web/tools-pack builds
 scripts/patch-cms-fingerprint.py       idempotent regression guard for the CMS-fingerprint fix (PR #8538)
+scripts/patch-terminal.py              terminal cwd + SIGKILL route fixes
 scripts/make-launcher.py               launcher generator (sh + cmd)
 scripts/make-readme.py                 bundle README generator
-scripts/smoke-headless.py              post-package smoke run
+scripts/smoke-headless.py              post-package smoke run (web + terminal liveness)
 scripts/patch-web-overlay.py           narrow-window rail shim injected into the web sidecar
 examples/nginx/od-headless.conf        the required Origin workaround
 docs/UPSTREAM-LIMITATIONS.md           why the workarounds exist, with evidence

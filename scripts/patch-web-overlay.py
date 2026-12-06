@@ -28,6 +28,12 @@ STYLE = """<style id="od-rail-overlay-fix">
   html.od-rail-overlay-open{overflow:hidden}
   .od-rail-overlay-opener{position:fixed;top:calc(var(--workspace-tabs-chrome-height,44px) + 8px);left:12px;z-index:1001;width:38px;height:38px;border-radius:12px;border:1px solid var(--border,#ddd);background:var(--bg-elevated,#fff);box-shadow:0 6px 20px #0000001f;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--text,#111)}
 }
+/* The recent-project ⋮ is absolutely positioned over the row's trailing edge;
+   without an explicit stacking order its click target is reported as covered
+   by the project-name span in some Chromium layouts. Keep the trigger above
+   the row and hit-testable at every rail width. */
+.entry-nav-rail__recent-row{position:relative;z-index:2}
+.entry-nav-rail__recent-more{position:absolute;z-index:3;pointer-events:auto}
 /* Keep the hidden attribute authoritative outside the overlay media query too:
    the app's button reset can otherwise turn the static opener into a visible
    top-left control at 1081px and on project pages. */
@@ -110,52 +116,119 @@ SCRIPT = """<script id="od-rail-overlay-fix-script">
 WRAPPER = r"""
 const OD_RAIL_OVERLAY_STYLE = %r;
 const OD_RAIL_OVERLAY_SCRIPT = %r;
+
+function odHeaderMap(headers) {
+    const out = {};
+    if (!headers) return out;
+    if (Array.isArray(headers)) {
+        for (let i = 0; i + 1 < headers.length; i += 2) {
+            out[String(headers[i]).toLowerCase()] = headers[i + 1];
+        }
+        return out;
+    }
+    for (const [key, value] of Object.entries(headers)) {
+        out[String(key).toLowerCase()] = value;
+    }
+    return out;
+}
+
 function withRailOverlay(handler) {
     return (request, response) => {
         const accept = String(request.headers.accept || "");
         if (request.method === "HEAD" || !accept.includes("text/html")) {
             return handler(request, response);
         }
+
+        const originalWriteHead = response.writeHead;
+        const originalWrite = response.write;
+        const originalEnd = response.end;
+        const originalFlushHeaders = response.flushHeaders;
         const chunks = [];
-        const write = response.write;
-        const end = response.end;
-        const writeHead = response.writeHead;
-        let sentHeaders = {};
+        let mode = "unknown"; // unknown | transform | passthrough
+        let statusCode = 200;
+        let statusMessage;
+        let headHeaders = {};
+        let headCalled = false;
+        let headSent = false;
         let ended = false;
-        response.writeHead = function (statusCode, statusMessage, headers) {
-            let extra = headers;
-            if (typeof statusMessage !== "string") {
-                extra = statusMessage;
-                statusMessage = undefined;
-            }
-            if (extra && typeof extra === "object") {
-                extra = { ...extra };
-                for (const key of Object.keys(extra)) {
-                    if (key.toLowerCase() === "content-length") delete extra[key];
+
+        function currentHeaders() {
+            const headers = {};
+            try {
+                for (const [key, value] of Object.entries(this.getHeaders())) {
+                    headers[String(key).toLowerCase()] = value;
                 }
+            } catch {}
+            return { ...headers, ...headHeaders };
+        }
+
+        function isHtml(status, headers) {
+            return Number(status) === 200
+                && String(headers["content-type"] || "").toLowerCase().includes("text/html");
+        }
+
+        function sendHead(authoritativeHeaders) {
+            if (headSent) return;
+            const headers = authoritativeHeaders || currentHeaders.call(this);
+            if (statusMessage === undefined) {
+                originalWriteHead.call(this, statusCode, headers);
+            } else {
+                originalWriteHead.call(this, statusCode, statusMessage, headers);
             }
-            // The injected script changes the body length. Next may have set
-            // Content-Length via setHeader (not in the writeHead argument), so
-            // remove it from the response too; otherwise Node truncates the
-            // uncompressed HTML at the old byte count.
-            try { this.removeHeader("content-length"); } catch {}
-            sentHeaders = { ...this.getHeaders(), ...(extra || {}) };
-            return statusMessage === undefined
-                ? writeHead.call(this, statusCode, extra)
-                : writeHead.call(this, statusCode, statusMessage, extra);
+            headSent = true;
+        }
+
+        function sendPassthrough() {
+            sendHead.call(this);
+            const pending = chunks.splice(0);
+            for (const chunk of pending) originalWrite.call(this, chunk);
+            return originalEnd.call(this);
+        }
+
+        response.writeHead = function (nextStatus, nextMessage, nextHeaders) {
+            let headers = nextHeaders;
+            let message = nextMessage;
+            if (typeof message !== "string") {
+                headers = message;
+                message = undefined;
+            }
+            statusCode = Number(nextStatus);
+            statusMessage = message;
+            headHeaders = odHeaderMap(headers);
+            headCalled = true;
+            const merged = currentHeaders.call(this);
+            mode = isHtml(statusCode, merged) ? "transform" : "passthrough";
+            if (mode === "passthrough") {
+                sendHead.call(this);
+            }
+            return this;
         };
+
         response.write = function (chunk, encoding, callback) {
             if (typeof encoding === "function") {
                 callback = encoding;
                 encoding = undefined;
             }
-            if (chunk != null) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
-            if (typeof callback === "function") process.nextTick(callback);
-            return true;
+            if (mode === "unknown") {
+                mode = isHtml(this.statusCode, currentHeaders.call(this)) ? "transform" : "passthrough";
+            }
+            if (mode === "transform") {
+                if (chunk != null) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+                if (typeof callback === "function") process.nextTick(callback);
+                return true;
+            }
+            return originalWrite.call(this, chunk, encoding, callback);
         };
+
+        response.flushHeaders = function () {
+            if (mode === "unknown") {
+                mode = isHtml(this.statusCode, currentHeaders.call(this)) ? "transform" : "passthrough";
+            }
+            if (mode === "transform") return;
+            return originalFlushHeaders.call(this);
+        };
+
         response.end = function (chunk, encoding, callback) {
-            if (ended) return end.call(this, chunk, encoding, callback);
-            ended = true;
             if (typeof chunk === "function") {
                 callback = chunk;
                 chunk = undefined;
@@ -164,44 +237,84 @@ function withRailOverlay(handler) {
                 callback = encoding;
                 encoding = undefined;
             }
+            if (ended) return originalEnd.call(this, chunk, encoding, callback);
+            ended = true;
             if (chunk != null) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+
+            if (mode === "unknown") {
+                mode = isHtml(this.statusCode, currentHeaders.call(this)) ? "transform" : "passthrough";
+            }
+            if (mode === "passthrough") {
+                if (!headSent) return sendPassthrough.call(this);
+                const pending = chunks.splice(0);
+                for (const item of pending) originalWrite.call(this, item);
+                return originalEnd.call(this, undefined, undefined, callback);
+            }
+
+            const headers = currentHeaders.call(this);
             let body = Buffer.concat(chunks);
-            const contentType = String(sentHeaders["content-type"] || this.getHeader("content-type") || "");
-            const contentEncoding = String(sentHeaders["content-encoding"] || this.getHeader("content-encoding") || "").toLowerCase();
-            if (contentType.includes("text/html")) {
-                let decoded = body;
-                let supported = true;
-                try {
-                    if (contentEncoding.includes("br")) decoded = brotliDecompressSync(body);
-                    else if (contentEncoding.includes("gzip")) decoded = gunzipSync(body);
-                    else if (contentEncoding.includes("deflate")) decoded = inflateSync(body);
-                    else if (contentEncoding.length > 0) supported = false;
-                } catch {
-                    supported = false;
-                }
-                if (supported) {
-                    let html = decoded.toString("utf8");
-                    if (!html.includes('id="od-rail-overlay-fix"')) {
-                        html = html.includes("</head>")
-                            ? html.replace("</head>", OD_RAIL_OVERLAY_STYLE + "</head>")
-                            : OD_RAIL_OVERLAY_STYLE + html;
-                        html = html.includes("</body>")
-                            ? html.replace("</body>", OD_RAIL_OVERLAY_SCRIPT + "</body>")
-                            : html + OD_RAIL_OVERLAY_SCRIPT;
-                    }
+            chunks.length = 0;
+            const contentEncoding = String(headers["content-encoding"] || "").toLowerCase();
+            let decoded = body;
+            let supported = true;
+            try {
+                if (contentEncoding.includes("br")) decoded = brotliDecompressSync(body);
+                else if (contentEncoding.includes("gzip")) decoded = gunzipSync(body);
+                else if (contentEncoding.includes("deflate")) decoded = inflateSync(body);
+                else if (contentEncoding) supported = false;
+            } catch {
+                supported = false;
+            }
+
+            let changed = false;
+            if (supported) {
+                let html = decoded.toString("utf8");
+                if (!html.includes('id="od-rail-overlay-fix"')) {
+                    html = html.includes("</head>")
+                        ? html.replace("</head>", OD_RAIL_OVERLAY_STYLE + "</head>")
+                        : OD_RAIL_OVERLAY_STYLE + html;
+                    html = html.includes("</body>")
+                        ? html.replace("</body>", OD_RAIL_OVERLAY_SCRIPT + "</body>")
+                        : html + OD_RAIL_OVERLAY_SCRIPT;
                     const raw = Buffer.from(html, "utf8");
                     if (contentEncoding.includes("br")) body = brotliCompressSync(raw);
                     else if (contentEncoding.includes("gzip")) body = gzipSync(raw);
                     else if (contentEncoding.includes("deflate")) body = deflateSync(raw);
                     else body = raw;
+                    changed = true;
                 }
             }
-            if (contentType.includes("text/html")) {
-                try { this.removeHeader("content-length"); } catch {}
+
+            if (changed) {
+                delete headers["content-length"];
+                delete headers["transfer-encoding"];
+                delete headers["etag"];
+                delete headers["last-modified"];
+                delete headers["content-md5"];
+                headers["content-length"] = String(body.length);
+
+                // Node's writeHead() merges headers previously set with
+                // setHeader(); Next.js uses setHeader for ETag/Last-Modified.
+                // Passing an authoritative map alone cannot remove them, so
+                // drop those validation headers from the response object too.
+                for (const name of ["etag", "last-modified", "content-md5"]) {
+                    try { this.removeHeader(name); } catch {}
+                }
             }
-            write.call(this, body);
-            return end.call(this, undefined, undefined, callback);
+
+            // Pass the normalized map explicitly: currentHeaders() would merge
+            // back the sidecar's stale ETag/Last-Modified/Content-Length from
+            // getHeaders(), undoing the deletions above.
+            headHeaders = headers;
+            sendHead.call(this, headers);
+            writeBody.call(this, body);
+            return originalEnd.call(this, undefined, undefined, callback);
         };
+
+        function writeBody(body) {
+            if (body && body.length > 0) originalWrite.call(this, body);
+        }
+
         return handler(request, response);
     };
 }

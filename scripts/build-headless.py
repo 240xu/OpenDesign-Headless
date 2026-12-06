@@ -13,6 +13,7 @@ A bundle built on one OS cannot run on another.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import re
@@ -263,6 +264,64 @@ def ensure_node_runtime(platform: str, resources: Path) -> Path:
     return node_path
 
 
+def apply_source_patches(harness_root: Path, workspace: Path) -> None:
+    """Apply the small, auditable upstream patches before tools-pack compiles.
+
+    Keeping this in the build script (rather than as a workflow step that is
+    easy to reorder) makes every local and CI build use the same source state.
+    The prep script is idempotent and fails loudly if an upstream anchor moves.
+    """
+    script = harness_root / "scripts" / "prepare-upstream.py"
+    require(script)
+    run([sys.executable, str(script)], cwd=workspace)
+
+
+def node_pty_platform_key(platform: str) -> str:
+    return {"linux": "linux", "macos": "darwin", "windows": "win32"}[platform]
+
+
+def node_pty_addon_candidates(package_dir: Path, platform: str, arch: str) -> list[Path]:
+    candidates = sorted(package_dir.glob("build/Release/pty.node"))
+    candidates += sorted(package_dir.glob(f"prebuilds/{node_pty_platform_key(platform)}-{arch}/pty.node"))
+    return candidates
+
+
+def ensure_node_pty_built(workspace: Path, env: dict[str, str], platform: str, arch: str) -> None:
+    """Make sure the workspace's node-pty addon exists before packaging.
+
+    Upstream's pnpm `onlyBuiltDependencies` list omits `node-pty`. A plain
+    `pnpm install --frozen-lockfile` therefore leaves no `pty.node`; the daemon
+    later reports `TERMINAL_SPAWN_FAILED`. `pnpm rebuild node-pty` is not
+    sufficient on pnpm 11 (the old `pnpm` package.json setting is ignored), so
+    run the package's own install script in its directory. It checks the
+    shipped prebuilds first and falls back to node-gyp; Linux has no prebuild
+    and is compiled against the runner's Node ABI.
+    """
+    package_dirs = sorted(workspace.glob("node_modules/.pnpm/node-pty@*/node_modules/node-pty"))
+    if not package_dirs:
+        raise SystemExit("node-pty package not installed; run pnpm install first")
+    package_dir = package_dirs[0]
+
+    candidates = node_pty_addon_candidates(package_dir, platform, arch)
+    if candidates:
+        print(f"OK    node-pty addon present: {candidates[0]}")
+        return
+
+    print(f"REBUILD node-pty addon in {package_dir}")
+    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    if npm is None:
+        raise SystemExit("npm is not on PATH; cannot run node-pty's install script")
+    run([npm, "run", "install", "--foreground-scripts"], cwd=package_dir, env=env)
+
+    candidates = node_pty_addon_candidates(package_dir, platform, arch)
+    if not candidates:
+        raise SystemExit(
+            "node-pty install finished but no pty.node was produced "
+            f"under {package_dir} for {platform}-{arch}"
+        )
+    print(f"OK    node-pty addon built: {candidates[0]}")
+
+
 def stage_docs(harness_root: Path, stage: Path, platform: str) -> None:
     docs = stage / "docs"
     docs.mkdir(parents=True, exist_ok=True)
@@ -313,15 +372,52 @@ def stage_license(upstream_root: Path, stage: Path) -> None:
         print("NOTE  no upstream NOTICE file; nothing extra to stage")
 
 
+def archive_epoch() -> int:
+    """Return a stable timestamp for reproducible archive metadata."""
+    raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+    if not raw:
+        return int(time.time())
+    try:
+        return int(raw)
+    except ValueError:
+        raise SystemExit(f"invalid SOURCE_DATE_EPOCH: {raw!r}")
+
+
 def make_tar_gz(stage: Path, archive_path: Path, bundle_name: str) -> None:
     # Keep one top-level directory inside the archive so extraction does not
-    # scatter launcher/out/runtime into the caller's cwd.
-    with tarfile.open(archive_path, "w:gz") as tar:
-        tar.add(stage, arcname=bundle_name, recursive=True)
+    # scatter launcher/out/runtime into the caller's cwd. Normalize ownership
+    # and timestamps so a rebuild differs only by payload content.
+    epoch = archive_epoch()
+
+    def normalize(info: tarfile.TarInfo) -> tarfile.TarInfo:
+        info.uid = 0
+        info.gid = 0
+        info.uname = "root"
+        info.gname = "root"
+        info.mtime = epoch
+        if info.isdir():
+            info.mode = 0o755
+        return info
+
+    with archive_path.open("wb") as raw:
+        with gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=epoch) as gz:
+            with tarfile.open(fileobj=gz, mode="w") as tar:
+                tar.add(stage, arcname=bundle_name, recursive=False, filter=normalize)
+                for entry in sorted(stage.rglob("*"), key=lambda item: str(item.relative_to(stage))):
+                    relative = entry.relative_to(stage)
+                    tar.add(
+                        entry,
+                        arcname=f"{bundle_name}/{relative.as_posix()}",
+                        recursive=False,
+                        filter=normalize,
+                    )
     print(f"OK    archive: {archive_path}")
 
 
 def make_zip(stage: Path, archive_path: Path, bundle_name: str) -> None:
+    # ZIP timestamps cannot represent dates before 1980.
+    epoch = max(archive_epoch(), 315532800)
+    stamp = time.gmtime(epoch)[:6]
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for entry in sorted(stage.rglob("*"), key=lambda item: str(item.relative_to(stage))):
             if entry.is_dir():
@@ -329,12 +425,43 @@ def make_zip(stage: Path, archive_path: Path, bundle_name: str) -> None:
             relative = entry.relative_to(stage)
             arcname = f"{bundle_name}/{str(relative).replace(os.sep, '/')}"
             info = zipfile.ZipInfo(arcname)
-            info.date_time = time.localtime(entry.stat().st_mtime)[:6]
+            info.date_time = stamp
             info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 3
             info.external_attr = (entry.stat().st_mode & 0xFFFF) << 16
             with entry.open("rb") as source, zf.open(info, "w") as target:
                 shutil.copyfileobj(source, target)
     print(f"OK    archive: {archive_path}")
+
+
+def write_manifest(
+    stage: Path,
+    platform: str,
+    arch: str,
+    namespace: str,
+    version: str,
+    upstream_ref: str,
+    node_path: Path,
+) -> None:
+    """Write a small machine-readable descriptor next to launcher/out."""
+    try:
+        node_version = subprocess.check_output([str(node_path), "--version"], text=True).strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"cannot read bundled node version from {node_path}: {error}") from error
+    manifest = {
+        "schema": 1,
+        "product": "OpenDesign Headless",
+        "platform": platform,
+        "arch": arch,
+        "namespace": namespace,
+        "version": version or "unknown",
+        "upstream_ref": upstream_ref or "unknown",
+        "node": node_version,
+        "built_at_epoch": archive_epoch(),
+    }
+    target = stage / "manifest.json"
+    target.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+    print(f"OK    manifest: {target}")
 
 
 def main() -> None:
@@ -344,6 +471,7 @@ def main() -> None:
     parser.add_argument("--archive", default=None, choices=["tar.gz", "zip"])
     parser.add_argument("--namespace", default="stable")
     parser.add_argument("--version", default="", help="upstream version label for the bundle README")
+    parser.add_argument("--upstream-ref", default="", help="upstream tag/ref recorded in manifest.json")
     parser.add_argument("--out", required=True, help="tools-pack output root")
     parser.add_argument("--dist", default="dist", help="release artifact directory")
     parser.add_argument("--reuse", action="store_true",
@@ -374,6 +502,9 @@ def main() -> None:
     env["OD_WEB_OUTPUT_MODE"] = "server"
     env["ONNXRUNTIME_NODE_INSTALL_CUDA"] = "skip"
     env["CI"] = "true"
+
+    apply_source_patches(harness, workspace)
+    ensure_node_pty_built(workspace, env, platform, args.arch)
 
     build_log = out_root / f"tools-pack-{platform}.json"
     ns_root = out_root / "out" / pack / "namespaces" / namespace
@@ -478,6 +609,7 @@ def main() -> None:
     )
     stage_docs(harness, stage, platform)
     stage_license(workspace, stage)
+    write_manifest(stage, platform, args.arch, namespace, args.version, args.upstream_ref, node_path)
 
     # macOS/Windows pack runs @electron/rebuild on better-sqlite3; this bundle
     # runs under plain Node, so restore the Node ABI in the staged copy and
@@ -508,6 +640,7 @@ def main() -> None:
     require(staged_ns / "resources" / "open-design" / "bin" / ("node.exe" if platform == "windows" else "node"))
     require(staged_ns / "resources" / "open-design" / "skills", "dir")
     require(stage / "LICENSE", "file", "upstream Apache-2.0 license must be staged at the bundle root")
+    require(stage / "manifest.json", "file", "bundle manifest is required for release provenance")
     require_absent(
         staged_ns / "assembled" / "app" / "node_modules" / "electron",
         "headless bundles must not ship Electron",

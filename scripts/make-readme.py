@@ -21,6 +21,7 @@ COMMON_LAYOUT = """```
 │   └── resources/open-design/         node runtime, skills, design systems, plugins
 ├── runtime/{pack}/                    data dir (created on first run)
 ├── docs/                              upstream limitations and platform notes
+├── manifest.json                      build provenance (platform, arch, node, upstream ref)
 ├── LICENSE                            upstream Apache-2.0 license (NOTICE is included when the upstream tree ships one)
 └── README.md
 ```
@@ -114,8 +115,9 @@ def main() -> None:
 
 {version_line}Headless runtime for
 [nexu-io/open-design](https://github.com/nexu-io/open-design): daemon + web,
-**no Electron**. Built from unmodified upstream source; the CMS-fingerprint
-fix is verified present in the packaged web payload (guard only, no local patch).
+**no Electron**. Built from upstream source with small, auditable build-time
+patches: a CMS-fingerprint guard and terminal-route fixes. The packaged payload
+keeps the upstream Apache-2.0 license.
 
 Build harness: [`{HARNESS_REPO}`](https://github.com/{HARNESS_REPO}) (unofficial
 third-party; not affiliated with nexu-io). The bundle root carries the upstream

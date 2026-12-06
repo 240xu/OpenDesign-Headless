@@ -1,11 +1,12 @@
 # Upstream limitations: one proxy-side workaround and one bundle-side shim
 
-The Linux bundle in this repository is built from unmodified upstream source.
-Behind a reverse proxy it needs one nginx-side workaround (`Origin` blanking);
-the narrow-window rail is fixed by a small server-side HTML shim added during
-packaging, not by a source change. These are scoped to Linux reverse-proxy
-deployments; macOS/Windows bundles normally run loopback-only and do not need
-them.
+The Linux bundle is built from upstream source with two small, auditable
+build-time patches: the terminal-route fixes and, on older tags, the CMS-fingerprint
+backport. Behind a reverse proxy it needs one nginx-side workaround (`Origin`
+blanking); the narrow-window rail is fixed by a small server-side HTML shim
+added during packaging, not by a source change. These are scoped to Linux
+reverse-proxy deployments; macOS/Windows bundles normally run loopback-only and
+do not need them.
 
 This document records the evidence, the exact fix, and the trade-offs, so the
 workarounds can be re-verified after every upstream upgrade.
@@ -123,8 +124,8 @@ The shim:
   `Content-Length` on uncompressed responses (otherwise Node truncates the
   HTML before the injected script), so no nginx `sub_filter` and no
   `Accept-Encoding ""` workaround are needed;
-- is idempotent and only targets `text/html` responses; API/RSC/project pages
-  pass through untouched.
+- is idempotent and only targets status-200 `text/html` responses; 404/500/206,
+  API/RSC/project pages, CSS and other assets pass through untouched;
 
 The direct launcher URL works; nginx remains required only for the `Origin`
 fix above (and for auth/TLS).
@@ -164,10 +165,11 @@ curl -sS -X POST -H 'Content-Type: application/json' \
 curl -sS --compressed -H 'Accept-Encoding: gzip, deflate, br' https://<host>/ | grep -c 'od-rail-overlay-fix'
 # expect 1
 
-# 3. PTY can actually spawn on the deployed host (not just build-host ldd)
+# 3. PTY can actually spawn and stay alive on the deployed host
 curl -sS -X POST -H 'Content-Type: application/json' -d '{"cols":80,"rows":24}' \
   https://<host>/api/projects/<project-id>/terminals
-# expect 200 with terminal.id, not 500 TERMINAL_SPAWN_FAILED
+# expect 200 with terminal.id, then GET /api/projects/<project-id>/terminals
+# and expect status="running", exitCode=null after a short delay
 
 # 4. Upstream has not shipped its own narrow-window fix
 #    (if it has, drop the shim — see "When this becomes unnecessary")

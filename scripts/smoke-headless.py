@@ -227,6 +227,7 @@ def assert_web_overlay(url: str) -> None:
             "entry.insertBefore(backdrop, rail)",
             "od-rail-footer-safe",
             "od-rail-overlay-opener[hidden]",
+            "entry-nav-rail__recent-more{position:absolute;z-index:3",
         )
         if marker not in html
     ]
@@ -238,7 +239,7 @@ def assert_web_overlay(url: str) -> None:
     print("smoke OK: narrow-screen rail overlay shim is present (stacking + footer checks)")
 
 
-def assert_linux_terminal(url: str) -> None:
+def assert_headless_terminal(url: str) -> None:
     project_id = str(uuid.uuid4())
     status, body = http_request(
         f"{url}/api/projects",
@@ -261,7 +262,37 @@ def assert_linux_terminal(url: str) -> None:
             terminal_id = json.loads(body)["terminal"]["id"]
         except (KeyError, TypeError, json.JSONDecodeError) as error:
             raise SystemExit(f"smoke failed: terminal response has no id: {body[:2000]}") from error
-        print(f"smoke OK: terminal spawned ({terminal_id})")
+
+        # A 200 only means the PTY record was created. If the project cwd did
+        # not exist, bash's chdir fails and the session exits with code 1 a few
+        # milliseconds later. Require it to still be running after a short
+        # observation window; this is the regression gate for the build-layer
+        # ensureProject patch.
+        deadline = time.time() + 3.0
+        last_terminal = None
+        while time.time() < deadline:
+            status, body = http_request(f"{url}/api/projects/{project_id}/terminals")
+            if status != 200:
+                raise SystemExit(
+                    f"smoke failed: terminal list returned HTTP {status}: {body[:2000]}"
+                )
+            try:
+                terminals = json.loads(body).get("terminals", [])
+            except json.JSONDecodeError as error:
+                raise SystemExit(f"smoke failed: terminal list is not JSON: {body[:2000]}") from error
+            last_terminal = next((item for item in terminals if item.get("id") == terminal_id), None)
+            if last_terminal is None:
+                raise SystemExit(f"smoke failed: terminal {terminal_id} disappeared from the list")
+            if last_terminal.get("status") != "running" or last_terminal.get("exitCode") is not None:
+                raise SystemExit(
+                    "smoke failed: terminal exited immediately "
+                    f"(status={last_terminal.get('status')!r}, "
+                    f"exitCode={last_terminal.get('exitCode')!r}, "
+                    f"cwd={last_terminal.get('cwd')!r})"
+                )
+            time.sleep(0.25)
+
+        print(f"smoke OK: terminal stayed running ({terminal_id})")
         http_request(
             f"{url}/api/projects/{project_id}/terminals/{terminal_id}",
             method="DELETE",
@@ -346,8 +377,7 @@ def main() -> None:
 
                 smoke_url = f"http://127.0.0.1:{url_port}"
                 assert_web_overlay(smoke_url)
-                if platform == "linux":
-                    assert_linux_terminal(smoke_url)
+                assert_headless_terminal(smoke_url)
             finally:
                 cleanup(process, root)
 

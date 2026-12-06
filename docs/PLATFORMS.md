@@ -26,7 +26,8 @@ this repository does.
 `tools-pack` runs `@electron/rebuild` on `better-sqlite3` while packaging macOS
 and Windows apps, so the Electron desktop shell can load it. This bundle ships
 no Electron and runs the daemon under the bundled Node 24, so an Electron-ABI
-binding fails with `NODE_MODULE_VERSION` mismatch and the daemon never starts.
+binding fails with `NODE_MODULE_VERSION` mismatch and the daemon never
+starts.
 
 `build-headless.py` therefore runs `npm rebuild better-sqlite3` in the staged
 app after copying, then loads both native modules with the bundled Node:
@@ -37,8 +38,12 @@ new Database(':memory:').exec('create table t(x)');
 require('node-pty');
 ```
 
-A failure aborts the build before archiving. Linux does not need the rebuild
-because its packaging path never invokes Electron.
+A failure aborts the build before archiving. Linux does not run the Electron
+rebuild, but its `node-pty` addon is not built by a plain pnpm install either:
+upstream's `pnpm.onlyBuiltDependencies` omits `node-pty`. `build-headless.py`
+runs the package's own install script (prebuilds first, node-gyp fallback) when
+the platform addon is missing, then verifies the staged copy with `readelf` plus
+the native-module load check.
 
 ## What each bundle contains
 
@@ -133,10 +138,15 @@ missing:
 - `resources/open-design/skills/`
 - no `assembled/app/node_modules/electron`
 - `next.config.ts` carries the CMS-fingerprint fix tracked by upstream PR #8538
+- `manifest.json` exists at the bundle root
+- native `better-sqlite3` and `node-pty` load under the bundled Node; on Linux,
+  `pty.node` also passes the GLIBC baseline check
 
 After archiving, `scripts/smoke-headless.py` extracts the archive, starts the
-launcher, waits for a loopback URL, and requires HTTP 200 from it. A leg that
-cannot serve the UI never uploads an artifact.
+launcher, waits for a loopback URL, and requires HTTP 200 from it. It also
+creates a project and a terminal, waits three seconds, and fails if the shell
+has already exited. A leg that cannot serve the UI or keep a terminal alive
+never uploads an artifact.
 
 ## Known limitations
 
