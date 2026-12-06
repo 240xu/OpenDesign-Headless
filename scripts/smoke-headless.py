@@ -226,6 +226,7 @@ def assert_web_overlay(url: str) -> None:
             "--workspace-tabs-chrome-height",
             "entry.insertBefore(backdrop, rail)",
             "od-rail-footer-safe",
+            "od-rail-overlay-opener[hidden]",
         )
         if marker not in html
     ]

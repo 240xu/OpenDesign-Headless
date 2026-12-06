@@ -27,8 +27,11 @@ STYLE = """<style id="od-rail-overlay-fix">
   .od-rail-overlay-backdrop{position:fixed;inset:var(--workspace-tabs-chrome-height,44px) 0 0 0;background:#00000047;z-index:999}
   html.od-rail-overlay-open{overflow:hidden}
   .od-rail-overlay-opener{position:fixed;top:calc(var(--workspace-tabs-chrome-height,44px) + 8px);left:12px;z-index:1001;width:38px;height:38px;border-radius:12px;border:1px solid var(--border,#ddd);background:var(--bg-elevated,#fff);box-shadow:0 6px 20px #0000001f;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--text,#111)}
-  .od-rail-overlay-opener[hidden]{display:none!important}
 }
+/* Keep the hidden attribute authoritative outside the overlay media query too:
+   the app's button reset can otherwise turn the static opener into a visible
+   top-left control at 1081px and on project pages. */
+.od-rail-overlay-opener[hidden]{display:none!important}
 /* The compact CloudSignInTip is portaled to body and fixed at bottom-left at
    <=1100px, where it sits on top of the first social link.  Keep it above the
    footer's social row so Feishu/X/mail remain clickable. */
