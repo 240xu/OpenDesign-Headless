@@ -319,7 +319,11 @@ def assert_headless_terminal(url: str) -> None:
                     f"smoke failed: terminal list after delete is not JSON: {body[:2000]}"
                 ) from error
             deleted = next((item for item in terminals if item.get("id") == terminal_id), None)
-            if deleted and deleted.get("status") != "running" and deleted.get("exitCode") is not None:
+            if (
+                deleted
+                and deleted.get("status") != "running"
+                and (deleted.get("exitCode") is not None or deleted.get("signal"))
+            ):
                 break
             time.sleep(0.25)
         else:
