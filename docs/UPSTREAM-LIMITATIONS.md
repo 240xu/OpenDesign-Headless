@@ -119,7 +119,9 @@ The shim:
 - adds a floating hamburger when the rail is closed at ≤1080px (the upstream
   toggle lives inside the now-zero-width rail and is `inert`, so it cannot be
   clicked);
-- handles Next.js gzip/br HTML itself, so no nginx `sub_filter` and no
+- handles Next.js gzip/br HTML itself, and removes any stale
+  `Content-Length` on uncompressed responses (otherwise Node truncates the
+  HTML before the injected script), so no nginx `sub_filter` and no
   `Accept-Encoding ""` workaround are needed;
 - is idempotent and only targets `text/html` responses; API/RSC/project pages
   pass through untouched.

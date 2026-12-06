@@ -29,6 +29,12 @@ STYLE = """<style id="od-rail-overlay-fix">
   .od-rail-overlay-opener{position:fixed;top:calc(var(--workspace-tabs-chrome-height,44px) + 8px);left:12px;z-index:1001;width:38px;height:38px;border-radius:12px;border:1px solid var(--border,#ddd);background:var(--bg-elevated,#fff);box-shadow:0 6px 20px #0000001f;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--text,#111)}
   .od-rail-overlay-opener[hidden]{display:none!important}
 }
+/* The compact CloudSignInTip is portaled to body and fixed at bottom-left at
+   <=1100px, where it sits on top of the first social link.  Keep it above the
+   footer's social row so Feishu/X/mail remain clickable. */
+@media (max-width:1100px){
+  .od-rail-footer-safe .entry-local-mode-tip{bottom:calc(56px + env(safe-area-inset-bottom,0px))!important}
+}
 </style>"""
 
 SCRIPT = """<script id="od-rail-overlay-fix-script">
@@ -62,6 +68,7 @@ SCRIPT = """<script id="od-rail-overlay-fix-script">
   function sync(){
     var hasRail = !!document.querySelector('.entry-nav-rail');
     var active = mq.matches && isOpen();
+    document.documentElement.classList.toggle('od-rail-footer-safe', hasRail && isOpen());
     document.documentElement.classList.toggle('od-rail-overlay-open', active);
     if (active && (!backdrop || !backdrop.isConnected)) {
       backdrop = document.createElement('div');
@@ -124,6 +131,11 @@ function withRailOverlay(handler) {
                     if (key.toLowerCase() === "content-length") delete extra[key];
                 }
             }
+            // The injected script changes the body length. Next may have set
+            // Content-Length via setHeader (not in the writeHead argument), so
+            // remove it from the response too; otherwise Node truncates the
+            // uncompressed HTML at the old byte count.
+            this.removeHeader("content-length");
             sentHeaders = { ...this.getHeaders(), ...(extra || {}) };
             return statusMessage === undefined
                 ? writeHead.call(this, statusCode, extra)

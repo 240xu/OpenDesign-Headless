@@ -219,7 +219,14 @@ def assert_web_overlay(url: str) -> None:
     if status != 200:
         raise SystemExit(f"smoke failed: web root returned HTTP {status}: {html[:1000]}")
     missing = [
-        marker for marker in ("od-rail-overlay-fix", "od-rail-overlay-opener")
+        marker
+        for marker in (
+            "od-rail-overlay-fix",
+            "od-rail-overlay-opener",
+            "--workspace-tabs-chrome-height",
+            "entry.insertBefore(backdrop, rail)",
+            "od-rail-footer-safe",
+        )
         if marker not in html
     ]
     if missing:
@@ -227,7 +234,7 @@ def assert_web_overlay(url: str) -> None:
             "smoke failed: narrow-screen rail overlay shim is missing from HTML: "
             + ", ".join(missing)
         )
-    print("smoke OK: narrow-screen rail overlay shim is present")
+    print("smoke OK: narrow-screen rail overlay shim is present (stacking + footer checks)")
 
 
 def assert_linux_terminal(url: str) -> None:
