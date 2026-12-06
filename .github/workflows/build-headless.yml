@@ -11,12 +11,14 @@ name: Build OpenDesign Headless (linux / macos / windows)
 # 没有任何一份产物可以跨平台运行。
 #
 # 触发：
-#   - workflow_dispatch（手动，主用）
-#   - schedule（每 6 小时兜底；仓库 60 天无活动会被 GitHub 静默禁用）
-#   - repository_dispatch（外部轮询器投递 upstream-release）
+#   - schedule（每 10 分钟巡检上游最新 release；GitHub 原生方案，无外部服务）
+#   - workflow_dispatch（手动补跑/修复）
+#   - repository_dispatch（可选：外部轮询器仍可投 upstream-release）
 #
-# GitHub webhook 是仓库作用域的，不能跨仓库投递上游 release 事件，
-# 所以「上游更新即构建」必须靠外部定时器轮询后调 dispatch API。
+# GitHub webhook 是仓库作用域的，不能跨仓库投递上游 release 事件；
+# 不依赖外部 watcher 时，只能用 schedule 轮询 releases/latest。
+# GitHub 的 schedule 不保证精确到分钟，高负载时可能延迟，公开仓库连续
+# 60 天无活动也可能被禁用；因此保留 workflow_dispatch 作为兜底。
 
 on:
   workflow_dispatch:
@@ -35,7 +37,9 @@ on:
         required: false
         default: false
   schedule:
-    - cron: "17 */6 * * *"
+    # GitHub cron 最小 5 分钟；这里用 10 分钟，兼顾发现延迟和 Actions 队列。
+    # 上游没有新 release 时，resolve 会直接跳过，不会进入四平台构建。
+    - cron: "*/10 * * * *"
   repository_dispatch:
     types: [upstream-release]
 

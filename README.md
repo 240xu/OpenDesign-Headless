@@ -134,9 +134,15 @@ Triggering:
 
 | How | Command |
 |---|---|
-| Auto (upstream release) | External watcher polls `releases.atom`, POSTs `repository_dispatch` |
-| Auto (fallback) | `schedule`, `cron: 17 */6 * * *` (UTC) |
+| Auto (GitHub-native) | `schedule`, `cron: */10 * * * *` — polls the latest upstream release every 10 minutes |
+| Optional external | `repository_dispatch` with `event_type=upstream-release` and `client_payload.tag=<ref>` |
 | Manual | `gh workflow run build-headless.yml [-f upstream_ref=<ref>] [-f force=true]` |
+
+The schedule is the default auto-update path and needs no external host. GitHub
+does not guarantee exact cron timing, and public-repo schedules can be delayed
+or disabled after 60 days without repository activity; `workflow_dispatch`
+remains the fallback. The resolver checks the upstream release tag and skips
+the four-platform build when that tag already has a release.
 
 With `upstream_ref` empty only the latest upstream **release tag** is built; the
 workflow never falls back to `main`. To build `main`, pass it explicitly — the
