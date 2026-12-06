@@ -54,6 +54,7 @@ if [ ! -f "$ENTRY" ]; then
 fi
 
 OPEN_DESIGN_AMR_ENDPOINT_BINDING='' \\
+OD_APP_VERSION="{VERSION}" \\
 OD_PACKAGED_NAMESPACE="{NS}" \\
 OD_DATA_DIR="$ROOT/runtime/{PACK}" \\
 OD_RESOURCE_ROOT="$RES" \\
@@ -75,6 +76,7 @@ if not "%OD_ROOT%"=="" set "ROOT=%OD_ROOT%"
 for %%I in ("%ROOT%") do set "ROOT=%%~fI"
 
 set "OD_PACKAGED_NAMESPACE={NS}"
+set "OD_APP_VERSION={VERSION}"
 set "OD_DATA_DIR=%ROOT%\\runtime\\win"
 set "OD_RESOURCE_ROOT=%ROOT%\\out\\win\\namespaces\\{NS}\\resources\\open-design"
 set "OPEN_DESIGN_AMR_ENDPOINT_BINDING="
@@ -308,9 +310,10 @@ main();
 
 
 def main() -> None:
-    if len(sys.argv) != 5:
-        raise SystemExit("usage: make-launcher.py <platform> <pack> <namespace> <outdir>")
+    if len(sys.argv) not in (5, 6):
+        raise SystemExit("usage: make-launcher.py <platform> <pack> <namespace> <outdir> [version]")
     platform, pack, namespace, outdir_raw = sys.argv[1:5]
+    version = sys.argv[5] if len(sys.argv) == 6 else ""
     if platform not in PACK_NAMES:
         raise SystemExit(f"unsupported platform: {platform}")
     if pack != PACK_NAMES[platform]:
@@ -322,7 +325,7 @@ def main() -> None:
     helper = outdir / "print-url.mjs"
     helper.write_text(PRINT_URL_JS, encoding="utf-8", newline="\n")
 
-    values = {"PLATFORM": platform, "PACK": pack, "NS": namespace}
+    values = {"PLATFORM": platform, "PACK": pack, "NS": namespace, "VERSION": version}
     if platform == "windows":
         target = outdir / f"opendesign-headless-{namespace}.cmd"
         # ASCII only: cmd.exe renders the file in the console code page.

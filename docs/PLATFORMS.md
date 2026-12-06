@@ -139,6 +139,8 @@ missing:
 - no `assembled/app/node_modules/electron`
 - `next.config.ts` carries the CMS-fingerprint fix tracked by upstream PR #8538
 - `manifest.json` exists at the bundle root
+- runtime `/api/health`, `/api/ready` and `/api/version` report the manifest
+  version; all staged `@open-design/*` `0.27.x` package metadata is aligned
 - native `better-sqlite3` and `node-pty` load under the bundled Node; on Linux,
   `pty.node` also passes the GLIBC baseline check
 

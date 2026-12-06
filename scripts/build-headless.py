@@ -434,6 +434,39 @@ def make_zip(stage: Path, archive_path: Path, bundle_name: str) -> None:
     print(f"OK    archive: {archive_path}")
 
 
+def align_package_versions(stage: Path, pack: str, namespace: str, version: str) -> None:
+    """Make every OpenDesign runtime package report the official release version.
+
+    Upstream ships mixed workspace versions (daemon/web/contracts at 0.27.2,
+    packaged at 0.27.3). The daemon health endpoint reads the nearest
+    package.json, so without this alignment a 0.27.3 bundle reports 0.27.2.
+    Only packages already on the release line are touched; unrelated packages
+    keep their own semver.
+    """
+    if not version:
+        return
+    app = stage / "out" / pack / "namespaces" / namespace / "assembled" / "app"
+    targets = [app / "package.json"]
+    package_root = app / "node_modules" / "@open-design"
+    if package_root.is_dir():
+        targets.extend(sorted(package_root.glob("*/package.json")))
+    for target in targets:
+        if not target.is_file():
+            continue
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise SystemExit(f"cannot read package metadata {target}: {error}") from error
+        current = data.get("version")
+        if not isinstance(current, str) or not current.startswith("0.27."):
+            continue
+        if current == version:
+            continue
+        data["version"] = version
+        target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+        print(f"ALIGN version {target} -> {version}")
+
+
 def write_manifest(
     stage: Path,
     platform: str,
@@ -597,9 +630,11 @@ def main() -> None:
         # actually ships in the staged bundle, not the deleted source copy.
         node_path = staged_ns / "resources" / "open-design" / "bin" / "node.exe"
     (stage / "runtime" / pack).mkdir(parents=True, exist_ok=True)
+    align_package_versions(stage, pack, namespace, args.version)
 
     run(
-        [sys.executable, str(harness / "scripts" / "make-launcher.py"), platform, pack, namespace, str(stage / "launcher")],
+        [sys.executable, str(harness / "scripts" / "make-launcher.py"), platform, pack, namespace,
+         str(stage / "launcher"), args.version or ""],
         cwd=workspace,
     )
     run(

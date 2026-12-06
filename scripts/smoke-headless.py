@@ -332,6 +332,23 @@ def assert_headless_terminal(url: str) -> None:
         http_request(f"{url}/api/projects/{project_id}", method="DELETE")
 
 
+def assert_health_version(url: str, expected: str) -> None:
+    if not expected or expected in {"unknown", "0.0.0"}:
+        return
+    status, body = http_request(f"{url}/api/health")
+    if status != 200:
+        raise SystemExit(f"smoke failed: health returned HTTP {status}: {body[:1000]}")
+    try:
+        actual = json.loads(body).get("version")
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"smoke failed: health is not JSON: {body[:1000]}") from error
+    if actual != expected:
+        raise SystemExit(
+            f"smoke failed: health version {actual!r} does not match bundle version {expected!r}"
+        )
+    print(f"smoke OK: health version matches bundle ({actual})")
+
+
 def main() -> None:
     if len(sys.argv) != 5:
         raise SystemExit("usage: smoke-headless.py <archive> <platform> <pack> <namespace>")
@@ -344,6 +361,10 @@ def main() -> None:
         launcher = launcher_path(root, platform, namespace)
         if not launcher.is_file():
             raise SystemExit(f"launcher missing after extraction: {launcher}")
+        try:
+            manifest_version = json.loads((root / "manifest.json").read_text(encoding="utf-8")).get("version", "")
+        except (OSError, json.JSONDecodeError) as error:
+            raise SystemExit(f"smoke failed: cannot read manifest version: {error}") from error
 
         log_path = tmp_path / "run.log"
         env = os.environ.copy()
@@ -408,6 +429,7 @@ def main() -> None:
 
                 smoke_url = f"http://127.0.0.1:{url_port}"
                 assert_web_overlay(smoke_url)
+                assert_health_version(smoke_url, manifest_version)
                 assert_headless_terminal(smoke_url)
             finally:
                 cleanup(process, root)

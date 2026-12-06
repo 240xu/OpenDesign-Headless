@@ -199,6 +199,19 @@ Build-only settings that do not exist in upstream CI:
 | `--portable` | release artifacts must not bake local tools-pack runtime paths |
 | not `--containerized` (linux) | upstream's containerized path is broken: `buildDockerArgs` does not pass `CI`, so pnpm aborts with `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` |
 
+### Version alignment
+
+The release version is the upstream tag version (`0.27.3`), not the mixed
+workspace metadata upstream ships (`daemon`/`web` are still `0.27.2` while
+`packaged` is `0.27.3`). The build:
+
+- passes `OD_APP_VERSION=<version>` from the launcher, so `/api/health`,
+  `/api/ready` and `/api/version` report the release version;
+- rewrites every `@open-design/*` package already on the `0.27.x` line in the
+  staged bundle to the same version, so runtime package metadata cannot drift;
+- writes the same value to `manifest.json`;
+- has smoke assert `/api/health.version == manifest.json.version`.
+
 ### CMS-fingerprint regression check
 
 `scripts/patch-cms-fingerprint.py` guards the CMS-fingerprint fix tracked by
