@@ -31,6 +31,19 @@ bundle's launcher. Later launches reuse the cache.
 The bundled Node binary and native modules are platform-specific; a bundle
 cannot run on another OS or CPU architecture.
 
+## Version alignment
+
+A package version pins exactly one release: `0.27.3` downloads `v0.27.3`
+assets. That same version is written into the bundle's `manifest.json`, passed
+to the runtime as `OD_APP_VERSION`, and reported by `/api/health`, `/api/ready`
+and `/api/version`. Every `@open-design/*` package on the `0.27.x` line inside
+the bundle is rewritten to it, so upstream's mixed workspace metadata
+(`daemon`/`web` still at `0.27.2` on the `0.27.3` tag) cannot leak into the
+running product.
+
+Set `OD_HEADLESS_VERSION` only to test a different release; the bundle and the
+reported version always come from the same release tag.
+
 ## What you get
 
 - `opendesign-headless` starts the daemon + web sidecar and prints the local web
