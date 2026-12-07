@@ -41,6 +41,25 @@ binary, by construction.
 
 ## Install
 
+### npm (all four platforms)
+
+```sh
+npx opendesign-headless
+# or
+npm install -g opendesign-headless
+opendesign-headless
+```
+
+The wrapper picks the archive for the current OS/arch, verifies it against the
+release's `SHA256SUMS`, extracts it under
+`~/.cache/opendesign-headless/<version>/<platform>-<arch>/`, and prints the web
+URL. Source: [`npm/opendesign-headless`](npm/opendesign-headless).
+
+The older Linux-only wrapper [`opendesign-linux`](https://www.npmjs.com/package/opendesign-linux)
+still exists, but it downloads the legacy bundle from the retired
+`240xu/opendesign-linux` release: it lacks the narrow-screen overlay and the
+terminal-route fixes. Use `opendesign-headless` for the current bundle.
+
 ### Linux
 
 ```sh
