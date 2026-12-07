@@ -122,7 +122,10 @@ The shim:
   clicked);
 - handles Next.js gzip/br HTML itself, and removes any stale
   `Content-Length` on uncompressed responses (otherwise Node truncates the
-  HTML before the injected script), so no nginx `sub_filter` and no
+  HTML before the injected script); it also drops the old `ETag`,
+  `Last-Modified` and `Content-MD5` after rewriting the body, because Next's
+  `setHeader` leaves them behind and a conditional request would otherwise get
+  a 304 for a body that no longer matches. No nginx `sub_filter` and no
   `Accept-Encoding ""` workaround are needed;
 - is idempotent and only targets status-200 `text/html` responses; 404/500/206,
   API/RSC/project pages, CSS and other assets pass through untouched;
@@ -130,11 +133,12 @@ The shim:
 The direct launcher URL works; nginx remains required only for the `Origin`
 fix above (and for auth/TLS).
 
-### Legacy bundles (0.27.3 and earlier)
+### Legacy bundles (the retired Linux-only line)
 
-Those bundles predate the shim. If you cannot upgrade, the old CSS-only nginx
-workaround still restores the rail width (but not the backdrop/JS close
-behaviour):
+Those bundles — including `240xu/opendesign-linux` v0.27.3, which shares the
+version number but is a different artifact — predate the shim. If you cannot
+upgrade, the old CSS-only nginx workaround still restores the rail width (but
+not the backdrop/JS close behaviour):
 
 ```nginx
 proxy_set_header Accept-Encoding "";

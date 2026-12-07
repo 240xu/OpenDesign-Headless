@@ -159,6 +159,7 @@ cannot serve the UI or manage a terminal never uploads an artifact.
 | No `od` subcommands | Only the launcher is shipped; media/tools CLIs stay in the upstream source tree |
 | One namespace per bundle | The launcher pins `OD_PACKAGED_NAMESPACE`; run multiple copies in separate directories |
 | Data under the bundle by default | Set an absolute `OD_DATA_DIR` to keep data outside the install |
+| Linux x64 only | No Linux arm64/armv7 bundle; the npm wrapper rejects other Linux arches |
 | mac/win headless is not an upstream lifecycle | CI smoke is the only compatibility guarantee |
 | `OD_ALLOWED_ORIGINS` not forwarded | Use the nginx `Origin` workaround on Linux; mac/win bundles normally run loopback-only |
 
@@ -168,7 +169,10 @@ cannot serve the UI or manage a terminal never uploads an artifact.
 |---|---|
 | `ENOENT ... apps/web/app/layout.tsx` | CMS-fingerprint fix missing; re-run the patch-cms-fingerprint guard step |
 | Every write returns 403 behind nginx | `Origin` not stripped; see [`examples/nginx/od-headless.conf`](../../examples/nginx/od-headless.conf) |
-| Sidebar toggle dead below 1080px | rail CSS injection missing or `Accept-Encoding` not cleared |
+| Sidebar toggle dead below 1080px | bundle predates the HTML shim (legacy line) or the shim is absent; current bundles inject it, no `Accept-Encoding` workaround needed |
 | `Cannot find module @open-design/web/sidecar` | bundle built with `standalone` web output; set `OD_WEB_OUTPUT_MODE=server` |
+| `NODE_MODULE_VERSION mismatch` on daemon start | `better-sqlite3` still carries an Electron ABI binding; the build must rebuild it for Node 24 |
+| `GLIBC_2.42 not found` when loading `pty.node` | built on `ubuntu-24.04`/`ubuntu-latest`; rebuild on `ubuntu-22.04` |
+| Terminal returns 200 then exits immediately | terminal-route patch missing (`ensureProject` before spawn), or the project cwd was never created |
 | macOS: "cannot be opened because the developer cannot be verified" | quarantine bit; `xattr -dr com.apple.quarantine .` |
 | Windows: SmartScreen warning | unsigned build; expected |

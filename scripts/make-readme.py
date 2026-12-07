@@ -115,8 +115,9 @@ def main() -> None:
 
 {version_line}Headless runtime for
 [nexu-io/open-design](https://github.com/nexu-io/open-design): daemon + web,
-**no Electron**. Built from upstream source with small, auditable build-time
-patches: a CMS-fingerprint guard and terminal-route fixes. The packaged payload
+**no Electron**. Built from upstream source with two small, auditable source
+patches (a CMS-fingerprint guard and terminal-route fixes) plus one
+packaging-time HTML shim for the narrow-window rail. The packaged payload
 keeps the upstream Apache-2.0 license.
 
 Build harness: [`{HARNESS_REPO}`](https://github.com/{HARNESS_REPO}) (unofficial
@@ -135,16 +136,30 @@ bundles carry `LICENSE` only.
 
 ## Data, port, environment
 
+- Bundle version: `manifest.json` `version` is the release version. The
+  launcher passes `OD_APP_VERSION`, so `/api/health`, `/api/ready` and
+  `/api/version` report the same value instead of upstream's mixed workspace
+  metadata.
 - Data directory: `runtime/{pack}/` inside the bundle. Override with an
   **absolute** `OD_DATA_DIR`.
 - The daemon and web sidecar bind loopback and pick an ephemeral port; the URL
-  is printed at startup. There is no fixed port to configure.
+  is printed at startup. There is no fixed port to configure. `OD_URL_WAIT`
+  (milliseconds, default 90000) bounds how long the launcher waits for it.
 - `OD_ROOT` relocates the bundle root for the launcher.
 - `OD_RESOURCE_ROOT` and `OD_PACKAGED_NAMESPACE` are set by the launcher; do not
   override them unless you moved the payload.
 - `OD_ALLOWED_ORIGINS` is read by the daemon but **not forwarded** to it in
   packaged builds (`PACKAGED_CHILD_ENV_ALLOWLIST` omits it). Behind a reverse
   proxy, use the nginx `Origin` workaround instead of this variable.
+
+## Limits
+
+- No auto-update: upgrade by replacing the bundle directory, keeping
+  `runtime/{pack}/`.
+- No `od` CLI subcommands (`od media`, `od tools`, ...); only this launcher is
+  shipped.
+- Unsigned build (see the platform notes above); artifacts carry no code
+  signature.
 
 ## Stop
 

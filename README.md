@@ -4,9 +4,10 @@ Prebuilt **headless** artifacts for [nexu-io/open-design](https://github.com/nex
 daemon + web, **no Electron**, on Linux, macOS and Windows. This is an
 unofficial, third-party build harness — it is not published by or affiliated
 with nexu-io. Bundles are built from upstream source with two small, auditable
-build-time patches: an idempotent CMS-fingerprint guard and terminal-route
-fixes. There is no full fork; every patch fails the build if its upstream anchor
-moves. 0.27.3 already ships the CMS fix; upstream PR #8538 remains open.
+source patches — an idempotent CMS-fingerprint guard and terminal-route fixes —
+plus one packaging-time HTML shim for the narrow-window rail. There is no full
+fork; every source patch fails the build if its upstream anchor moves. 0.27.3
+already ships the CMS fix; upstream PR #8538 remains open.
 
 Upstream publishes no Linux desktop artifact: the 0.27.3 release ships only
 `mac-arm64.dmg`, `mac-x64.dmg` and `win-x64-setup.exe`, the stable release
@@ -27,8 +28,9 @@ Windows.
 | `OpenDesign-Headless-windows-x64.zip` | Windows x64 | daemon + web, no Electron |
 | `SHA256SUMS` | all platforms | checksum manifest for the four archives |
 
-The release carries only the four archives above plus `SHA256SUMS`. Legacy
-assets from the retired Linux-only workflow — `od-headless-stable.tar.gz`,
+The release carries only the four archives above plus `SHA256SUMS`. Archives
+are 614–715 MB; the extracted tree is about 2.3 GB. Legacy assets from the
+retired Linux-only workflow — `od-headless-stable.tar.gz`,
 `Open.Design-stable.AppImage` — are cleaned up from the release on update; do
 not rely on them.
 
@@ -121,6 +123,11 @@ The bundle contains upstream's packaged entry
 web static export — but no Electron. One process tree serves the UI on an
 ephemeral loopback port; you use it from a browser.
 
+The launcher discovers that URL in three stages: the supervisor's stdout
+markers, the bundle's own state/log files, then `/proc` socket inspection plus
+an HTTP probe (Windows uses PowerShell for the same probe). `OD_URL_WAIT`
+defaults to 90 seconds; a timeout exits non-zero with the log tail.
+
 What is **not** included: the desktop shell, auto-update payloads, installers,
 menu entries, `od` CLI subcommands (`od media`, `od tools`, ...), and any
 platform signing.
@@ -178,9 +185,18 @@ or disabled after 60 days without repository activity; `workflow_dispatch`
 remains the fallback. The resolver checks the upstream release tag and skips
 the four-platform build when that tag already has a release.
 
+Each build leg has a 150-minute timeout and uploads its archive as a workflow
+artifact with 7-day retention. All runs share one concurrency group
+(`opendesign-headless-release`, `cancel-in-progress: false`), so a scheduled run
+never races a manual one over the release.
+
 With `upstream_ref` empty only the latest upstream **release tag** is built; the
 workflow never falls back to `main`. To build `main`, pass it explicitly — the
 resulting tag gets a `-main.<sha7>` suffix so provenance stays visible.
+
+`force=true` rebuilds a tag whose release already exists: assets are replaced
+and `SHA256SUMS` is regenerated. `namespace` (default `stable`) only changes the
+`OD_PACKAGED_NAMESPACE` and payload path inside the bundle.
 
 ---
 
@@ -217,6 +233,58 @@ Build-only settings that do not exist in upstream CI:
 | `OD_WEB_OUTPUT_MODE=server` | keeps mac/win on the same web payload as Linux |
 | `--portable` | release artifacts must not bake local tools-pack runtime paths |
 | not `--containerized` (linux) | upstream's containerized path is broken: `buildDockerArgs` does not pass `CI`, so pnpm aborts with `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` |
+
+### Local build
+
+The harness builds **inside an upstream checkout**; it does not clone upstream
+itself. Prerequisites: Node `24.22.3` (the CI pin; any Node 24 works locally)
+and pnpm `10.33.2` (root `engines` rejects newer pnpm).
+
+```sh
+git clone https://github.com/nexu-io/open-design
+cd open-design && git checkout open-design-v0.27.3
+pnpm install --frozen-lockfile
+
+# apply source patches first (idempotent; required on tags before the CMS fix)
+python3 <harness>/scripts/prepare-upstream.py
+
+# the web static export is not produced by tools-pack
+ONNXRUNTIME_NODE_INSTALL_CUDA=skip pnpm --filter @open-design/web build
+
+ONNXRUNTIME_NODE_INSTALL_CUDA=skip \
+SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) \
+python3 <harness>/scripts/build-headless.py \
+  --platform linux --arch x64 --version 0.27.3 \
+  --upstream-ref open-design-v0.27.3 --out /tmp/od-out --dist dist
+```
+
+`build-headless.py` also re-applies `prepare-upstream.py` (idempotent), and
+requires `apps/web/out/index.html` before it will stage anything. `--reuse`
+reuses an existing tools-pack namespace when iterating on packaging only;
+`--skip-smoke` skips the post-package smoke run. The archive lands in `dist/`.
+
+### Artifacts, metadata and release
+
+- `manifest.json` at the bundle root is the release provenance record:
+  `schema`, `product`, `platform`, `arch`, `namespace`, `version`,
+  `upstream_ref`, `node`, `built_at_epoch` (archive timestamp). Smoke
+  cross-checks `/api/health.version` against `version`.
+- Archives are normalized: entries are sorted, `uid`/`gid` are reset to 0,
+  `uname`/`gname` to `root`, directory modes to `0755`, and all timestamps —
+  including the gzip header — use `SOURCE_DATE_EPOCH`. CI pins that to the
+  upstream commit time, so rebuilding the same ref produces byte-identical
+  archives; a local build without the variable stamps the wall clock.
+- The release job fails unless exactly the four expected archives exist, writes
+  `SHA256SUMS`, and prunes legacy assets that the current build does not
+  produce.
+- `publish-npm` rewrites `npm/opendesign-headless/package.json` to the release
+  version, then publishes only when that version is absent from the registry
+  (`NPM_TOKEN`; without the secret it falls back to OIDC trusted publishing with
+  provenance).
+- Trust model: artifacts are unsigned and `SHA256SUMS` is served next to them.
+  The npm wrapper verifies its download against that manifest, which catches
+  corrupted or mismatched downloads, not a compromised release. Manual check:
+  `sha256sum -c SHA256SUMS`.
 
 ### Version alignment
 
@@ -274,16 +342,19 @@ Both must be re-verified after every upstream upgrade. See
 ## Repository layout
 
 ```
-.github/workflows/build-headless.yml   the whole pipeline
+.github/workflows/build-headless.yml   the whole pipeline (build → smoke → release → npm)
 scripts/build-headless.py              build → stage → verify → archive → smoke
 scripts/prepare-upstream.py            apply all source patches before the web/tools-pack builds
 scripts/patch-cms-fingerprint.py       idempotent regression guard for the CMS-fingerprint fix (PR #8538)
 scripts/patch-terminal.py              terminal cwd + SIGKILL route fixes
-scripts/make-launcher.py               launcher generator (sh + cmd)
+scripts/make-launcher.py               launcher generator (sh + cmd, URL discovery, OD_APP_VERSION)
 scripts/make-readme.py                 bundle README generator
-scripts/smoke-headless.py              post-package smoke run (web + terminal liveness)
+scripts/smoke-headless.py              post-package smoke run (web + terminal liveness + version)
 scripts/patch-web-overlay.py           narrow-window rail shim injected into the web sidecar
+scripts/test-web-overlay.py            regression tests for the shim (gzip/br, 404/500/206, ETag)
+npm/opendesign-headless/               npm wrapper: platform pick, SHA256 verify, extract, exec
 examples/nginx/od-headless.conf        the required Origin workaround
+examples/systemd/                      keep-alive unit + wrapper (launcher exits, daemon stays)
 docs/UPSTREAM-LIMITATIONS.md           why the workarounds exist, with evidence
 docs/PROMO-SUPPRESSION.md              marketing surfaces, and why they are untouched
 docs/PLATFORMS.md                      per-platform build notes and limitations

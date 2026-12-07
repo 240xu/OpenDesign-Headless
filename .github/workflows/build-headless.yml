@@ -200,6 +200,14 @@ jobs:
           ref: ${{ needs.resolve.outputs.ref }}
           fetch-depth: 1
 
+      # Pin archive timestamps to the upstream commit, not the wall clock.
+      # build-headless.py normalizes every entry to SOURCE_DATE_EPOCH and uses
+      # the same value for the gzip header and manifest, so rebuilding the same
+      # upstream ref produces byte-identical archives.
+      - name: Pin archive timestamp to the upstream commit
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
       - name: Checkout build harness
         uses: actions/checkout@v4
         with:

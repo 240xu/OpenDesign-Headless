@@ -70,7 +70,17 @@ reported version always come from the same release tag.
 - Linux/macOS: `${XDG_CACHE_HOME:-~/.cache}/opendesign-headless/<version>/<platform>-<arch>/`
 - Windows: `%LOCALAPPDATA%\opendesign-headless\<version>\<platform>-<arch>\`
 
-Delete that directory to force a clean download.
+Delete that directory to force a clean download. Expect roughly 2.3 GB on disk
+after extraction (the archive is 500–700 MB).
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `unsupported platform` | only linux-x64, macos-arm64, macos-x64 and windows-x64 bundles exist |
+| `SHA-256 mismatch` | cached download or interrupted extraction; delete the cache directory and retry |
+| `EACCES` under the cache root | set `OD_HEADLESS_CACHE` to a writable absolute path |
+| No URL printed within 90 s | inspect the bundle log under the cache directory; raise `OD_URL_WAIT` (ms) if the host is slow |
 
 ## Notes
 
