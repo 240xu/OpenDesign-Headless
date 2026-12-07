@@ -81,6 +81,9 @@ install -Dm644 examples/systemd/opendesign-headless.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now opendesign-headless
 ```
 
+The unit defaults to `User=od` and `/opt/opendesign-headless`; edit both to the
+user and path that own your bundle before enabling it.
+
 The wrapper stays in the foreground, watches the detached tree by the bundle's
 unique path, and exits non-zero when it disappears so systemd restarts it.
 
@@ -123,10 +126,12 @@ The bundle contains upstream's packaged entry
 web static export — but no Electron. One process tree serves the UI on an
 ephemeral loopback port; you use it from a browser.
 
-The launcher discovers that URL in three stages: the supervisor's stdout
-markers, the bundle's own state/log files, then `/proc` socket inspection plus
-an HTTP probe (Windows uses PowerShell for the same probe). `OD_URL_WAIT`
-defaults to 90 seconds; a timeout exits non-zero with the log tail.
+The supervisor is detached with stdio ignored, so the launcher does not parse
+its output. It finds this bundle's own node processes by command line, lists
+their listening TCP sockets (`/proc` on Linux, `lsof` on macOS,
+`Get-NetTCPConnection` on Windows), probes the candidates over HTTP, and prints
+the first 200 `text/html` answer. `OD_URL_WAIT` defaults to 90 seconds; a
+timeout exits non-zero with the bundle pids and listening ports it saw.
 
 What is **not** included: the desktop shell, auto-update payloads, installers,
 menu entries, `od` CLI subcommands (`od media`, `od tools`, ...), and any
@@ -272,8 +277,9 @@ reuses an existing tools-pack namespace when iterating on packaging only;
 - Archives are normalized: entries are sorted, `uid`/`gid` are reset to 0,
   `uname`/`gname` to `root`, directory modes to `0755`, and all timestamps —
   including the gzip header — use `SOURCE_DATE_EPOCH`. CI pins that to the
-  upstream commit time, so rebuilding the same ref produces byte-identical
-  archives; a local build without the variable stamps the wall clock.
+  upstream commit time, so archive metadata does not drift between builds. The
+  payload itself can still differ (Next build IDs, freshly compiled addons), so
+  this is metadata stability, not bit-for-bit reproducibility.
 - The release job fails unless exactly the four expected archives exist, writes
   `SHA256SUMS`, and prunes legacy assets that the current build does not
   produce.

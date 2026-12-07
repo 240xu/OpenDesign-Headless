@@ -69,8 +69,7 @@ Not included: Electron, installers, auto-update payloads, menu/desktop entries,
 - No display, FUSE or Electron required. Works over SSH and in WSL2.
 - Reverse proxy: blanking `Origin` is mandatory for writes. Narrow-window rail
   overlay is built into current bundles (injected by the web sidecar), so no
-  `sub_filter` is needed. See
-  [`examples/nginx/od-headless.conf`](../../examples/nginx/od-headless.conf)
+  `sub_filter` is needed. See `examples/nginx/od-headless.conf` in the repo
   (inside a shipped bundle the same snippet is copied to `docs/nginx/`).
 - The web sidecar binds an ephemeral loopback port. Put nginx in front and
   authenticate there; the daemon's own origin check is effectively disabled by
@@ -140,7 +139,8 @@ missing:
 - `next.config.ts` carries the CMS-fingerprint fix tracked by upstream PR #8538
 - `manifest.json` exists at the bundle root
 - runtime `/api/health`, `/api/ready` and `/api/version` report the manifest
-  version; all staged `@open-design/*` `0.27.x` package metadata is aligned
+  version (smoke, after archiving); all staged `@open-design/*` `0.27.x` package
+  metadata is aligned
 - native `better-sqlite3` and `node-pty` load under the bundled Node; on Linux,
   `pty.node` also passes the GLIBC baseline check
 
@@ -168,7 +168,7 @@ cannot serve the UI or manage a terminal never uploads an artifact.
 | Symptom | Likely cause |
 |---|---|
 | `ENOENT ... apps/web/app/layout.tsx` | CMS-fingerprint fix missing; re-run the patch-cms-fingerprint guard step |
-| Every write returns 403 behind nginx | `Origin` not stripped; see [`examples/nginx/od-headless.conf`](../../examples/nginx/od-headless.conf) |
+| Every write returns 403 behind nginx | `Origin` not stripped; see `examples/nginx/od-headless.conf` in the repo (bundle: `docs/nginx/od-headless.conf`) |
 | Sidebar toggle dead below 1080px | bundle predates the HTML shim (legacy line) or the shim is absent; current bundles inject it, no `Accept-Encoding` workaround needed |
 | `Cannot find module @open-design/web/sidecar` | bundle built with `standalone` web output; set `OD_WEB_OUTPUT_MODE=server` |
 | `NODE_MODULE_VERSION mismatch` on daemon start | `better-sqlite3` still carries an Electron ABI binding; the build must rebuild it for Node 24 |
