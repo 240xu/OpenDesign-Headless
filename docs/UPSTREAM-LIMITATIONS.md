@@ -171,13 +171,20 @@ curl -sS -X POST -H 'Content-Type: application/json' -d '{"cols":80,"rows":24}' 
 # expect 200 with terminal.id, then GET /api/projects/<project-id>/terminals
 # and expect status="running", exitCode=null after a short delay
 
-# 4. Upstream has not shipped its own narrow-window fix
+# 4. Version metadata matches the bundle release
+curl -sS http://127.0.0.1:7457/api/health
+curl -sS http://127.0.0.1:7457/api/version
+# expect the release version (e.g. 0.27.3), not upstream's mixed 0.27.2
+# workspace metadata; the launcher passes OD_APP_VERSION and the build
+# rewrites every @open-design/* 0.27.x package.json in the staged bundle.
+
+# 5. Upstream has not shipped its own narrow-window fix
 #    (if it has, drop the shim — see "When this becomes unnecessary")
 grep -c 'entry--rail-overlay' \
   out/linux/namespaces/*/assembled/app/node_modules/@open-design/web/out/_next/static/chunks/*.css
 # expect 0
 
-# 5. Fix survives a config reload
+# 6. Fix survives a config reload
 nginx -t && systemctl reload nginx
 ```
 
