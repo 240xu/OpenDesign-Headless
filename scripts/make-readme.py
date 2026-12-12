@@ -123,7 +123,7 @@ keeps the upstream Apache-2.0 license.
 Build harness: [`{HARNESS_REPO}`](https://github.com/{HARNESS_REPO}) (unofficial
 third-party; not affiliated with nexu-io). The bundle root carries the upstream
 Apache-2.0 `LICENSE`; if the upstream tree ships a `NOTICE`, it is placed at the
-bundle root as well. The 0.27.3 upstream snapshot has no NOTICE, so shipped
+bundle root as well. Upstream 0.27.x snapshots ship no `NOTICE`, so these
 bundles carry `LICENSE` only.
 
 ## Quick start
