@@ -6,10 +6,11 @@ unofficial, third-party build harness — it is not published by or affiliated
 with nexu-io. Bundles are built from upstream source with two small, auditable
 source patches — an idempotent CMS-fingerprint guard and terminal-route fixes —
 plus one packaging-time HTML shim for the narrow-window rail. There is no full
-fork; every source patch fails the build if its upstream anchor moves. 0.27.3
-already ships the CMS fix; upstream PR #8538 remains open.
+fork; every source patch fails the build if its upstream anchor moves. The
+0.27.3 and 0.27.4 tags still ship the unpatched CMS probe; upstream PR #8538
+remains open.
 
-Upstream publishes no Linux desktop artifact: the 0.27.3 release ships only
+Upstream publishes no Linux desktop artifact: the 0.27.4 release ships only
 `mac-arm64.dmg`, `mac-x64.dmg` and `win-x64-setup.exe`, the stable release
 lane keeps Linux disabled (`vars.ENABLE_STABLE_LINUX`), and the packaged
 headless lifecycle (`tools-pack linux ... --headless`) exists for Linux only.
