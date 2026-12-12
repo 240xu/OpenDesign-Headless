@@ -348,9 +348,16 @@ jobs:
           printf '  %s\n' "${KEEP[@]}"
 
           # 容忍 release 不存在（404）或资产列表为空：直接跳过，不算失败。
-          existing="$(gh api "repos/$REPO/releases/tags/$TAG" --jq '.assets[].name' 2>/dev/null || true)"
+          # 不能用 `gh api ... || true` 再看输出是否为空：404 时 gh 仍把
+          # {"message":"Not Found"} 打到 stdout，变量非空，后面会把这段 JSON
+          # 当成资产名去删，然后 delete-asset 报 release not found 把整步打挂。
+          # gh release view 的退出码才是可靠的“release 是否存在”。
+          if ! existing="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' 2>/dev/null)"; then
+            echo "no existing release '$TAG'; nothing to prune"
+            exit 0
+          fi
           if [ -z "$existing" ]; then
-            echo "no existing release '$TAG' (or it has no assets); nothing to prune"
+            echo "release '$TAG' exists but has no assets; nothing to prune"
             exit 0
           fi
 
@@ -413,8 +420,8 @@ jobs:
 
           Built with pnpm 10.33.2 / Node 24 on GitHub-hosted runners,
           with \`ONNXRUNTIME_NODE_INSTALL_CUDA=skip\`, \`OD_WEB_OUTPUT_MODE=server\`
-          and the CMS-fingerprint fix verified present (guard passed; upstream
-          0.27.3 already ships it, issue #8536 closed).
+          and the CMS-fingerprint fix verified present in the packaged web
+          payload (the idempotent guard passes on every leg).
 
           > macOS and Windows artifacts are **unsigned** (no Apple Developer ID,
           > no Authenticode). Expect Gatekeeper / SmartScreen prompts.
