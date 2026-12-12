@@ -686,7 +686,7 @@ def main() -> None:
     else:
         raise SystemExit(
             f"next.config is missing the CMS fingerprint fix "
-            f"(upstream 0.27.3 already ships it): {patched_config}"
+            f"(0.27.3/0.27.4 tags still ship the unpatched probe): {patched_config}"
         )
 
     # ---- archive -----------------------------------------------------------

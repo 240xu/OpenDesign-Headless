@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Guard / backport for the CMS release fingerprint fix (PR #8538, issue #8536).
 
-On 0.27.3 the fix already ships upstream, so this script no-ops. On older tags
-that lack it, it backports the change: the fingerprint probes the real
-workspace inputs instead of existsSync(WEB_ROOT/src/components/touchpoint-component.ts).
+On 0.27.3 and 0.27.4 the fix is still absent from the tag, so this script
+applies the backport on both. Only a future tag that ships
+`hasCmsHostReleaseInputs` makes it a no-op. On older tags it is required too:
+the fingerprint probes the real workspace inputs instead of
+existsSync(WEB_ROOT/src/components/touchpoint-component.ts).
 
 Without the fix, the packaged web payload judges "workspace source present" from
 its own src and then reads WORKSPACE_ROOT/apps/web/app/layout.tsx — absent in the
 packaged layout → ENOENT → next.config fails to load → web sidecar exits 1.
 
-Status note: PR #8538 is still open; the fix reached 0.27.3 via other commits,
-and issue #8536 is closed. Do not describe this as an upstream-merged PR.
+Status note: PR #8538 is still open (merged=false); issue #8536 is closed
+without the fix landing in the 0.27.3/0.27.4 tags. Do not describe this as an
+upstream-merged PR.
 """
 import pathlib
 import sys

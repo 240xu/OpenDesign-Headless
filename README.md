@@ -314,12 +314,11 @@ lives under `node_modules/@open-design/web`, so the old probe
 `WORKSPACE_ROOT/apps/web/app/layout.tsx` that does not exist → ENOENT →
 `next.config` fails to load → web sidecar exits 1 → headless never starts.
 
-0.27.3 already ships this fix, but upstream PR #8538 remains open
-(merged=false); the fix reached the tag through other commits, and issue
-#8536 is closed. On that tag the script exits as
-`already patched (upstream merged it)` and changes nothing. It stays in the
-pipeline as an idempotent regression guard only: if the anchor drifts, the
-script aborts the build instead of silently shipping an unpatched config.
+The 0.27.3 and 0.27.4 tags still ship the old probe, and upstream PR #8538
+remains open (merged=false), so the script applies the backport on both. It
+stays in the pipeline as an idempotent guard: if a future tag ships
+`hasCmsHostReleaseInputs` it exits as already patched, and if the anchor
+drifts it aborts the build instead of silently shipping an unpatched config.
 
 ### Terminal route build patch
 
